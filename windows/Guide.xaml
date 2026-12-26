@@ -1,0 +1,28 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="540" Height="540" Background="#FCFCFC" TextElement.FontFamily="Segoe UI, Microsoft YaHei UI" TextElement.Foreground="#1C1C1E">
+<Grid.Resources>
+<Style TargetType="Button">
+<Setter Property="Cursor" Value="Hand"/><Setter Property="Height" Value="34"/><Setter Property="MinWidth" Value="36"/>
+<Setter Property="Background" Value="#FFFFFF"/><Setter Property="Foreground" Value="#252527"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+<Border Name="face" CornerRadius="6" Background="{TemplateBinding Background}" Padding="12,0" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+<ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="face" Property="Opacity" Value=".8"/></Trigger></ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter>
+</Style></Grid.Resources>
+<Grid.RowDefinitions><RowDefinition Height="352"/><RowDefinition/></Grid.RowDefinitions>
+<Grid Name="sky" ClipToBounds="True">
+<Grid.Background><LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+<GradientStop Color="#0B1234" Offset="0"/><GradientStop Color="#202C60" Offset=".37"/><GradientStop Color="#71659F" Offset=".8"/><GradientStop Color="#B499B3" Offset="1"/>
+</LinearGradientBrush></Grid.Background>
+<Rectangle><Rectangle.Fill><RadialGradientBrush Center=".8,1.1" GradientOrigin=".8,1.1" RadiusX=".72" RadiusY=".43"><GradientStop Color="#FFBF86"/><GradientStop Color="#00FFB498" Offset="1"/></RadialGradientBrush></Rectangle.Fill></Rectangle>
+<Canvas Name="art" Width="540" Height="352"/>
+<Button Name="skip" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="8" Background="Transparent" BorderThickness="0" Foreground="White" FontSize="21" FontWeight="Light" Content="×" ToolTip="关闭引导"/>
+</Grid>
+<Grid Grid.Row="1" Margin="16,0,16,14">
+<StackPanel VerticalAlignment="Center" Margin="12,0,12,38">
+<TextBlock Name="heading" FontSize="23" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap"/>
+<TextBlock Name="caption" FontSize="15" Foreground="#545457" TextAlignment="Center" TextWrapping="Wrap" Margin="0,9,0,0" LineHeight="23"/>
+</StackPanel>
+<Button Name="back" HorizontalAlignment="Left" VerticalAlignment="Bottom" Content="←" FontSize="19" BorderBrush="#E0E0E3" ToolTip="上一步"/>
+<Button Name="next" HorizontalAlignment="Right" VerticalAlignment="Bottom" Content="继续" BorderThickness="0" Background="#28365A" Foreground="White" FontSize="15" MinWidth="78"/>
+<StackPanel Name="dots" Orientation="Horizontal" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,14"/>
+</Grid></Grid>

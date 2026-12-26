@@ -1,0 +1,164 @@
+using System;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows;
+using Screen=System.Windows.Forms.Screen;
+partial class Dive {
+ [StructLayout(LayoutKind.Sequential)] struct Placement {
+   public int size,flags,show;
+   public POINT min,max;
+   public Box normal;
+ }
+ [DllImport("user32")]static extern bool GetWindowPlacement(IntPtr h,ref Placement p);
+ [DllImport("user32")]static extern bool SetWindowPlacement(IntPtr h,ref Placement p);
+ [DllImport("user32")]static extern bool IsHungAppWindow(IntPtr h);
+ [DllImport("user32")]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
+ sealed class Tile {
+   public Shared window;
+   public Rect before,goal;
+   public Placement initial;
+   public string side;
+   public bool undo;
+ }
+ static Tile[] layout,undoLayout;
+ static Placement Snapshot(Shared w){
+   var p=new Placement{size=Marshal.SizeOf(typeof(Placement))};
+   if(w==null||!ValidWindow(w)||!IsWindowEnabled(w.handle)||IsHungAppWindow(w.handle)||
+      (pinned&&!shared.Any(x=>x.handle==w.handle&&x.process==w.process))||
+      !GetWindowPlacement(w.handle,ref p))throw new Exception("窗口不可用或已变化，请重新指定");
+   return p;
+ }
+ static Shared LayoutTarget(string name){
+   if(name=="当前窗口"||name=="这个窗口"||name=="当前应用")return CurrentSource();
+   var w=FindWindow(name);
+   if(w==null)throw new Exception("没找到「"+name+"」，请给出完整的可见窗口名");
+   return w;
+ }
+ static Rect WorkArea(Shared w){
+   var a=Screen.FromHandle(w.handle).WorkingArea;
+   return new Rect(a.Left,a.Top,a.Width,a.Height);
+ }
+ static Tile TileFor(Shared w,Rect work,string side){
+   var placement=Snapshot(w);var r=Bounds(w.handle);
+   var goal=work;
+   if(side=="左"||side=="右"){
+     double mid=Math.Floor(work.Width/2);
+     goal.Width=side=="左"?mid:work.Width-mid;
+     if(side=="右")goal.X+=mid;
+   }else if(side=="上"||side=="下"){
+     double mid=Math.Floor(work.Height/2);
+     goal.Height=side=="上"?mid:work.Height-mid;
+     if(side=="下")goal.Y+=mid;
+   }else{
+     goal.Width=Math.Min(r.Width,Math.Floor(work.Width*.85));goal.Height=Math.Min(r.Height,Math.Floor(work.Height*.85));
+     goal.X+=Math.Floor((work.Width-goal.Width)/2);goal.Y+=Math.Floor((work.Height-goal.Height)/2);
+   }
+   if((GetWindowLong(w.handle,-16)&0x40000)==0&&goal.Size!=r.Size)
+     throw new Exception("「"+w.name+"」不支持调整大小");
+   return new Tile{window=w,before=r,goal=goal,initial=placement,side=side};
+ }
+ static bool LayoutRequest(string text){
+   var cmd=Normal(text);
+   return Regex.IsMatch(cmd,@"(?:并排|分屏|平铺|窗口布局|窗口位置)$|(?:拖到|移到|放到|拖至|移至|靠)(?:屏幕)?(?:[左右上下](?:侧|边|半屏)?|中央|中间)$");
+ }
+ static void PrepareLayout(){
+   var cmd=Regex.Replace(Normal(task),@"^(?:请)?(?:帮我)?(?:把|将)?","");
+   if(Regex.IsMatch(cmd,@"^(?:撤销|还原|恢复)(?:上次|刚才的|原来[的]?)?窗口(?:布局|位置)$")){
+     if(undoLayout==null)throw new Exception("本次没有可恢复的窗口布局");
+     layout=undoLayout;
+   }else{
+     var pair=Regex.Match(cmd,@"^(.+?)(?:和|与|、|跟)(.+?)(?:两个窗口)?(左右|上下)?(?:并排|分屏|平铺)$");
+     var single=Regex.Match(cmd,@"^(.+?)(?:拖到|移到|放到|拖至|移至|靠)(?:屏幕)?([左右上下]|中央|中间)(?:侧|边|半屏)?$");
+     var both=Regex.Match(cmd,@"^(?:这)?两个窗口(左右|上下)?(?:并排|分屏|平铺)$");
+     if(pair.Success||both.Success){
+       if(!pair.Success&&(!pinned||shared.Count!=2))throw new Exception("请直接说两个窗口名，例如“把画板和笔记左右并排”");
+       var a=pair.Success?LayoutTarget(pair.Groups[1].Value):shared[0];
+       var b=pair.Success?LayoutTarget(pair.Groups[2].Value):shared[1];
+       if(a.handle==b.handle)throw new Exception("请指定两个不同的窗口");
+       bool vertical=(pair.Success?pair.Groups[3].Value:both.Groups[1].Value)=="上下";
+       var work=WorkArea(a);
+       layout=new[]{TileFor(a,work,vertical?"上":"左"),TileFor(b,work,vertical?"下":"右")};
+     }else if(single.Success){
+       var w=LayoutTarget(single.Groups[1].Value);
+       layout=new[]{TileFor(w,WorkArea(w),single.Groups[2].Value)};
+     }else throw new Exception("请说“把画板和笔记左右并排”或“把当前窗口移到屏幕右边”");
+   }
+   foreach(var t in layout)CheckTile(t);
+   pending=new Reply{action="layout"};
+   status.Text=String.Join("\n",layout.Select(t=>"「"+t.window.name+"」 → "+t.side+"   "+t.goal.Width+" × "+t.goal.Height));
+   Btn("approve").Content=layout[0].undo?"确认恢复":"确认排列";Panel("controls",true);
+ }
+ static void CheckTile(Tile t){
+   Snapshot(t.window);
+   if(Bounds(t.window.handle)!=t.before)throw new Exception("窗口已移动，已停止排列");
+ }
+ static void ApplyTile(Tile t){
+   var h=t.window.handle;
+   if(t.undo||t.initial.show==3){
+     var p=t.initial;
+     if(!t.undo){
+       var screen=Screen.FromRectangle(new System.Drawing.Rectangle((int)t.goal.X,(int)t.goal.Y,(int)t.goal.Width,(int)t.goal.Height));
+       int dx=screen.WorkingArea.Left-screen.Bounds.Left,dy=screen.WorkingArea.Top-screen.Bounds.Top;
+       p.show=4;p.flags=0;
+       p.normal=new Box{left=(int)t.goal.Left-dx,right=(int)t.goal.Right-dx,top=(int)t.goal.Top-dy,bottom=(int)t.goal.Bottom-dy};
+     }
+     if(!SetWindowPlacement(h,ref p))throw new Exception("窗口拒绝调整");
+   }else if(!SetWindowPos(h,IntPtr.Zero,(int)t.goal.Left,(int)t.goal.Top,(int)t.goal.Width,(int)t.goal.Height,0x214))
+     throw new Exception("窗口拒绝调整");
+ }
+ static readonly System.Collections.Generic.List<Window> outlines=new System.Collections.Generic.List<Window>();
+ static void ClearOutlines(){
+   foreach(var w in outlines)w.Close();
+   outlines.Clear();
+ }
+ static void TraceTile(Tile tile){
+   var scale=PresentationSource.FromVisual(bar).CompositionTarget.TransformFromDevice;
+   var a=Rect.Transform(tile.before,scale);var b=Rect.Transform(tile.goal,scale);
+   var outline=new System.Windows.Controls.Border{
+     Margin=new Thickness(4),CornerRadius=new CornerRadius(12),BorderThickness=new Thickness(2),
+     BorderBrush=new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(196,127,186,250)),
+     Background=new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(22,107,166,240))
+   };
+   var ghost=new Window{WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=System.Windows.Media.Brushes.Transparent,
+     Content=outline,ShowActivated=false,ShowInTaskbar=false,Topmost=true,ResizeMode=ResizeMode.NoResize,
+     Left=a.Left,Top=a.Top,Width=a.Width,Height=a.Height};
+   outlines.Add(ghost);PassThrough(ghost);ghost.Show();
+   ghost.BeginAnimation(Window.LeftProperty,Ease(a.Left,b.Left,265));
+   ghost.BeginAnimation(Window.TopProperty,Ease(a.Top,b.Top,235));
+   ghost.BeginAnimation(Window.WidthProperty,Ease(a.Width,b.Width,265));
+   ghost.BeginAnimation(Window.HeightProperty,Ease(a.Height,b.Height,235));
+   ghost.BeginAnimation(UIElement.OpacityProperty,Ease(0,1,110));
+ }
+ static async Task Arrange(Tile[] plan,int token){
+   if(!confirmingWrite||plan==null)throw new Exception("请先确认窗口布局");
+   var stamp=baseline;
+   foreach(var t in plan){
+     Fly(new Rect(t.before.Left+t.before.Width*.4,t.before.Top+12,1,1));
+     await Task.Delay(280);if(seq!=token)return;
+     PulseCursor();await Task.Delay(90);if(seq!=token)return;
+     TraceTile(t);
+     Fly(new Rect(t.goal.Left+t.goal.Width*.4,t.goal.Top+12,1,1));
+     await Task.Delay(290);if(seq!=token)return;
+   }
+   ClearOutlines();
+   foreach(var t in plan)CheckTile(t);
+   if(LastInput()!=stamp||MousePressed())throw new OperationCanceledException();
+   var rollback=new System.Collections.Generic.List<Tile>();
+   try{
+     foreach(var t in plan){
+       CheckTile(t);
+       if(seq!=token||LastInput()!=stamp||MousePressed())throw new OperationCanceledException();
+       ApplyTile(t);
+       var actual=Bounds(t.window.handle);
+       rollback.Add(new Tile{window=t.window,before=actual,goal=t.before,initial=t.initial,undo=true,side="原位"});
+       if(actual!=t.goal)throw new Exception("应用限制了窗口尺寸，请核对布局");
+     }
+   }finally{
+     if(!plan[0].undo&&rollback.Count>0)undoLayout=rollback.ToArray();
+   }
+   if(plan[0].undo)undoLayout=null;
+   End(plan[0].undo?"已恢复窗口位置":"已排列并核对窗口，可说“恢复窗口布局”");
+ }
+}

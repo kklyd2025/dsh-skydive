@@ -1,0 +1,242 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Threading;
+using Forms=System.Windows.Forms;
+
+partial class Dive {
+ static IntPtr hwnd;
+ static Forms.NotifyIcon tray;
+ static System.Drawing.Icon trayIcon;
+ [DllImport("user32")]static extern bool DestroyIcon(IntPtr icon);
+ static System.Drawing.Icon CreateIcon(){
+   using(var bitmap=new System.Drawing.Bitmap(48,48))
+   using(var graphics=System.Drawing.Graphics.FromImage(bitmap)){
+     graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+     graphics.FillEllipse(System.Drawing.Brushes.Black,0,0,47,47);
+     for(int i=0;i<8;i++){
+       var angle=2*Math.PI*i/8;
+       graphics.FillEllipse(System.Drawing.Brushes.White,13+(int)(Math.Cos(angle)*10),13+(int)(Math.Sin(angle)*10),22,22);
+     }
+     graphics.FillPolygon(System.Drawing.Brushes.Black,new[]{new System.Drawing.Point(15,15),new System.Drawing.Point(35,22),new System.Drawing.Point(27,26),new System.Drawing.Point(23,35)});
+     var icon=bitmap.GetHicon();
+     try{return (System.Drawing.Icon)System.Drawing.Icon.FromHandle(icon).Clone();}finally{DestroyIcon(icon);}
+   }
+ }
+ static string pref=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DSH-Skydive","settings.json");
+ class Options {
+   public int dock{get;set;}
+   public int animations{get;set;}
+   public string custom{get;set;} public int speed{get;set;} public int hot{get;set;}
+   public bool? autoNavigate{get;set;} public bool read{get;set;} public string model{get;set;}
+ }
+ static Options opt=new Options{speed=1};
+ static ComboBox Combo(string n){return (ComboBox)bar.FindName(n);}
+ static bool Check(string n){return ((CheckBox)bar.FindName(n)).IsChecked==true;}
+ static void Panel(string n,bool yes){((FrameworkElement)bar.FindName(n)).Visibility=yes?Visibility.Visible:Visibility.Collapsed;}
+ static string Scope(){return new[]{"发送控件名称","发送控件名称和本机识别的文字","截图将存入 DSH 并发送给模型"}[Combo("vision").SelectedIndex];}
+ [DllImport("user32")]static extern bool UnregisterHotKey(IntPtr h,int id);
+ static int activeHot=-1;
+ static bool stopHot;
+ static uint HotMods(int index){return (uint)new[]{3,6,5}[index];}
+ static uint HotKey(int index){return index==2?83u:32u;}
+ static string HotName(int index){return (string)((ComboBoxItem)Combo("hot").Items[index]).Content;}
+ static string HotWarning(){
+   return (activeHot<0?"呼出键不可用，请右键浮窗换键。":"")+
+     (stopHot?"":"Ctrl + Alt + Esc 不可用，请用停止按钮。");
+ }
+ static void HotNotice(string failure){
+   var notice=(TextBlock)bar.FindName("hotNotice");
+   notice.Text=failure??HotWarning();
+   notice.Foreground=System.Windows.Media.Brushes.DarkRed;
+   if(notice.Text==""){
+     notice.Text="停止任务   Ctrl + Alt + Esc";
+     notice.Foreground=System.Windows.Media.Brushes.DimGray;
+   }
+   if(tray!=null)tray.Text="DSH · Skydive   "+(activeHot<0?"呼出快捷键不可用":HotName(activeHot))+(stopHot?"":" · 停止键不可用");
+ }
+ static bool Hot(int index){
+   if(!stopHot)stopHot=RegisterHotKey(hwnd,2,0x4003,27);
+   if(index!=activeHot){
+     if(index<0||index>3||index<3&&!RegisterHotKey(hwnd,10+index,0x4000u|HotMods(index),HotKey(index))){
+       HotNotice(activeHot<0?null:"所选组合不可用，仍使用「"+HotName(activeHot)+"」。"+HotWarning());
+       return false;
+     }
+     if(activeHot>=0&&activeHot<3)UnregisterHotKey(hwnd,10+activeHot);
+     activeHot=index;
+   }
+   HotNotice(null);
+   return true;
+ }
+ static void HotMessage(int id,long value){
+   if(id==2&&stopHot){Stop();return;}
+   if(activeHot<0||activeHot>=3||id!=10+activeHot)return;
+   if((value&15)==HotMods(activeHot)&&((value>>16)&65535)==HotKey(activeHot))Toggle();
+ }
+ static void Save(){
+   if(!Hot(Combo("hot").SelectedIndex)){Combo("hot").Focus();return;}
+   int dock=Combo("dock").SelectedIndex-1;
+   if(dock!=opt.dock){opt.dock=dock;ApplyDock(DockWork(hwnd),dock);}
+   opt.animations=Combo("animations").SelectedIndex;
+   opt.custom=((TextBox)bar.FindName("custom")).Text;
+   opt.autoNavigate=Check("auto");opt.read=Check("read");opt.hot=Combo("hot").SelectedIndex;opt.speed=Combo("speed").SelectedIndex;
+   opt.model=(string)Combo("models").SelectedItem;
+   Panel("options",false);status.Text=Scope();
+   try{Directory.CreateDirectory(Path.GetDirectoryName(pref));File.WriteAllText(pref,json.Serialize(opt));}
+   catch(Exception e){status.Text=e.Message;}
+ }
+ static void Reset(){
+   Stop();Mute();undoLayout=null;shared.Clear();target=IntPtr.Zero;last="";task="";steps.Clear();view=null;input.Clear();
+   pinned=false;recent=IntPtr.Zero;choose.Content="跟随当前应用 ▾";choose.ToolTip=null;status.Text="对话和共享已清空";
+ }
+ static void Init(){
+   Motion();
+   EnableFileInput();
+   try{var o=json.Deserialize<Options>(File.ReadAllText(pref));if(o.hot>=0&&o.hot<=3&&o.speed>=0&&o.speed<3)opt=o;}catch{}
+   Combo("hot").SelectedIndex=opt.hot;Combo("speed").SelectedIndex=opt.speed;
+   opt.dock=Math.Sign(opt.dock);
+   Combo("dock").SelectedIndex=opt.dock+1;
+   Combo("animations").SelectedIndex=opt.animations>=0&&opt.animations<=2?opt.animations:0;
+   ((CheckBox)bar.FindName("auto")).IsChecked=opt.autoNavigate??true;
+   ((CheckBox)bar.FindName("read")).IsChecked=opt.read;
+   ((TextBox)bar.FindName("custom")).Text=opt.custom??"";
+   ((DockPanel)bar.FindName("header")).MouseLeftButtonDown+=DragBar;
+   BindGuide();
+   input.TextChanged+=delegate{Panel("hint",input.Text.Length==0);if(input.Text.Length>0)CloseGuide(false);};
+   send.Click+=delegate{Submit();};choose.Click+=delegate{Pick();};
+   Btn("stop").Click+=delegate{Stop();};Btn("close").Click+=delegate{Toggle();};
+   Btn("mic").Click+=delegate{Voice();};Btn("reset").Click+=delegate{Reset();};
+   Btn("approve").Click+=delegate{Confirm();};Btn("reject").Click+=delegate{Stop();};
+   Btn("clear").Click+=delegate{Stop();Panel("options",false);};
+   Btn("quit").Click+=delegate{bar.Close();};
+   Btn("settings").Click+=delegate{
+     if(busy)Stop();Mute();
+     if(((FrameworkElement)bar.FindName("options")).IsVisible)Save();else Panel("options",true);
+   };
+   Btn("save").Click+=delegate{Save();};
+   bar.PreviewKeyDown+=(s,e)=>{
+     if(filming){e.Handled=true;if(e.Key==Key.Escape)HideBar();return;}
+     if(dismissing){e.Handled=true;return;}
+     if(guideWindow!=null&&e.Key==Key.Escape){e.Handled=true;CloseGuide(true);return;}
+     if(busy&&!paused&&input.IsFocused&&e.Key!=Key.Enter&&e.Key!=Key.Escape&&!(e.Key==Key.D&&Keyboard.Modifiers==ModifierKeys.Control)&&e.Key!=Key.LeftCtrl&&e.Key!=Key.RightCtrl)Pause("正在输入新指令");
+     if(e.Key==Key.Escape){e.Handled=true;if(busy||CanStopSpeech())Stop();else if(Shown("options"))Panel("options",false);else DismissBar();}
+     if(e.Key==Key.Enter&&input.IsFocused){e.Handled=true;Submit();}
+     if(e.Key==Key.D&&Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;Voice();}
+   };
+   hwnd=new WindowInteropHelper(bar).Handle;
+   HwndSource.FromHwnd(hwnd).AddHook((IntPtr h,int msg,IntPtr wp,IntPtr lp,ref bool handled)=>{
+     if(msg==6&&(wp.ToInt64()&65535)!=0&&!busy&&!pinned&&Eligible(lp))RememberHandle(lp);
+     if(msg==786){HotMessage(wp.ToInt32(),lp.ToInt64());handled=true;}return IntPtr.Zero;
+   });
+   var menu=new Forms.ContextMenu();
+   menu.MenuItems.Add("打开 Skydive",(s,e)=>Show());
+   menu.MenuItems.Add("隐藏 Skydive",(s,e)=>DismissBar());
+   var positions=menu.MenuItems.Add("浮窗位置");
+   positions.MenuItems.Add("左上角",(s,e)=>ChooseDock(-1));
+   positions.MenuItems.Add("顶部中央",(s,e)=>ChooseDock(0));
+   positions.MenuItems.Add("右上角",(s,e)=>ChooseDock(1));
+   menu.MenuItems.Add("设置",(s,e)=>{Show();OptionsPanel();});
+   menu.MenuItems.Add("停止任务",(s,e)=>Stop());
+   menu.MenuItems.Add("退出",(s,e)=>bar.Close());
+   trayIcon=CreateIcon();
+   bar.Icon=Imaging.CreateBitmapSourceFromHIcon(trayIcon.Handle,Int32Rect.Empty,System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+   tray=new Forms.NotifyIcon{Icon=trayIcon,Text="DSH · Skydive",ContextMenu=menu,Visible=true};
+   Hot(opt.hot);
+   tray.Click+=delegate(object s,EventArgs e){var m=e as Forms.MouseEventArgs;if(m!=null&&m.Button==Forms.MouseButtons.Left)Toggle();};
+   bar.StateChanged+=delegate{if(bar.WindowState==WindowState.Minimized)HideBar();};
+   bar.Closed+=delegate{if(activeHot>=0&&activeHot<3)UnregisterHotKey(hwnd,10+activeHot);if(stopHot)UnregisterHotKey(hwnd,2);Mute();Silence();tray.Dispose();trayIcon.Dispose();};
+   var tick=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(40)};
+   tick.Tick+=delegate{MonitorInput();};
+   WhileVisible(tick);
+ }
+ [STAThread] static void Main(string[] args){
+   SpeechAssets.ConfigureTemp();
+   SetProcessDPIAware();
+   if(args.Length==2&&args[0]=="--selection-sample"){SelectionSample(args[1]);return;}
+   if(args.Length==2&&args[0]=="--scroll-sample"){ScrollSample(args[1]);return;}
+   if(args.Length==2&&args[0]=="--mark-sample"){MarkSample(args[1]);return;}
+   if(args.Length==2&&args[0]=="--drag-sample"){DragSample(args[1]);return;}
+   if(args.Length==2&&args[0]=="--chain-target"){ChainSample(args[1]);return;}
+   if(args.Length==2&&args[0]=="--sample-drop"){DropReceiver.Run(args[1]);return;}
+   if(args.Length==2&&(args[0]=="--sample-tabs"||args[0]=="--sample-form")){SampleWindow(args[1],args[0]=="--sample-form");return;}
+   Console.SetIn(new StreamReader(Console.OpenStandardInput(),Encoding.UTF8));
+   Console.SetOut(new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)){AutoFlush=true});
+   Console.SetError(new StreamWriter(Console.OpenStandardError(),new UTF8Encoding(false)){AutoFlush=true});
+   if(args.Length==1&&args[0]=="--hidden-switch"){HiddenTabs(switches:true);return;}
+   if(args.Length==1&&(args[0]=="--hidden-pair"||args[0]=="--hidden-pair-audio"||args[0]=="--hidden-tabs"||args[0]=="--hidden-transfer"||args[0]=="--hidden-field")){
+     try{
+       if(args[0]=="--hidden-transfer")VerifyHiddenTransfer();
+       else if(args[0]=="--hidden-field")HiddenTabs(true);
+       else if(args[0]=="--hidden-tabs")HiddenTabs();
+       else VerifyHiddenPair(args[0]=="--hidden-pair-audio").GetAwaiter().GetResult();
+     }catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}
+     return;
+   }
+   if(args.Contains("--tail-check")||args.Contains("--speech-idle-check")){
+     try{(args.Contains("--tail-check")?VerifyDiscardTail():VerifySpeechIdle()).GetAwaiter().GetResult();}
+     catch(Exception ex){Console.Error.WriteLine(ex);Environment.ExitCode=1;}
+     return;
+   }
+   if(args.Contains("--reference-audio")){ReferenceAudio().GetAwaiter().GetResult();return;}
+   var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
+   bar=(Window)XamlReader.Parse(File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Bar.xaml")));
+   bar.Left=SystemParameters.WorkArea.Left+(SystemParameters.WorkArea.Width-bar.Width)/2;bar.Top=SystemParameters.WorkArea.Top+6;
+   status=(TextBlock)bar.FindName("status");input=(TextBox)bar.FindName("input");send=Btn("send");choose=Btn("choose");
+   if(args.Length==1&&args[0]=="--hidden-guide"){
+     try{VerifyGuide();}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}
+     return;
+   }
+   if(args.Length==1&&args[0]=="--hidden-stop"){
+     try{HiddenStop();}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}
+     return;
+   }
+   if(args.Contains("--hidden-layout")){
+     try{HiddenLayout();}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}
+     return;
+   }
+   if(args.Contains("--fixture")){Fixture();return;}
+   if(args.Contains("--test")){SelfTest();return;}
+   bar.SourceInitialized+=delegate{Init();};
+   if(args.Contains("--sidebar-host"))sidebarUntil=DateTime.UtcNow.AddSeconds(50);
+   if(DateTime.UtcNow<sidebarUntil)Record("SIDEBAR BEGIN "+System.Diagnostics.Process.GetCurrentProcess().Id);
+   bar.IsVisibleChanged+=delegate{
+     if(!bar.IsVisible){
+       previousTip=null;
+       LocalSpeech.ReleaseOnHide();
+     }
+     if(DateTime.UtcNow<sidebarUntil)bar.Dispatcher.BeginInvoke(new Action(delegate{
+       var handle=new WindowInteropHelper(bar).Handle;
+       Box rect;bool ok=GetWindowRect(handle,out rect);
+       Record("SIDEBAR visible="+bar.IsVisible+" native="+IsWindowVisible(handle)+" size="+(ok?(rect.right-rect.left)+"x"+(rect.bottom-rect.top):"unknown"));
+     }));
+     if(bar.IsLoaded)Say(new{visible=bar.IsVisible});
+   };
+   // Keep the hotkey registered without showing a temporary taskbar window.
+   app.MainWindow=bar;
+   new WindowInteropHelper(bar).EnsureHandle();
+   if(!args.Contains("--tray"))Show();
+   Say(new{visible=bar.IsVisible});
+   Task.Run(()=>{string line;while((line=Console.ReadLine())!=null){var copy=line;bar.Dispatcher.BeginInvoke(new Action(()=>Receive(copy)));}bar.Dispatcher.BeginInvoke(new Action(()=>bar.Close()));});
+   if(args.Contains("--verify-scroll"))bar.Dispatcher.BeginInvoke(new Action(ScrollCheck));
+   if(args.Contains("--verify-marks"))bar.Dispatcher.BeginInvoke(new Action(MarkCheck));
+   if(args.Contains("--verify-drag"))bar.Dispatcher.BeginInvoke(new Action(DragCheck));
+   if(args.Contains("--verify-layout"))bar.Dispatcher.BeginInvoke(new Action(LayoutCheck));
+   if(args.Contains("--verify-note"))bar.Dispatcher.BeginInvoke(new Action(NoteCheck));
+   if(args.Contains("--verify-selection"))bar.Dispatcher.BeginInvoke(new Action(SelectionCheck));
+   if(args.Contains("--verify-interrupt"))bar.Dispatcher.BeginInvoke(new Action(InterruptCheck));
+   if(args.Contains("--verify-follow"))bar.Dispatcher.BeginInvoke(new Action(FollowCheck));
+   if(args.Contains("--motion-check"))bar.Dispatcher.BeginInvoke(new Action(MotionCheck));
+   if(args.Contains("--film-check"))bar.Dispatcher.BeginInvoke(new Action(FilmCheck));
+   if(args.Contains("--verify-chain"))bar.Dispatcher.BeginInvoke(new Action(ChainCheck));
+   if(args.Contains("--verify-live"))bar.Dispatcher.BeginInvoke(new Action(LiveCheck));
+   app.Run();
+ }
+}
