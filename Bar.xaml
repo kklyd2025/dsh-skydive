@@ -1,0 +1,95 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Skydive · DSH" Width="496" ShowInTaskbar="True" SizeToContent="Height" WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent" Topmost="True" FontFamily="Segoe UI, Microsoft YaHei UI" Foreground="White">
+<Window.Resources>
+<Style TargetType="Button">
+<Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#EEE"/><Setter Property="Cursor" Value="Hand"/>
+<Setter Property="MinWidth" Value="30"/><Setter Property="Height" Value="30"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+<Border Name="surface" Background="{TemplateBinding Background}" CornerRadius="15" Padding="7,0"><ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/></Border>
+<ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="surface" Property="Opacity" Value=".72"/></Trigger></ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter></Style>
+</Window.Resources>
+<Grid Margin="14,12,14,14" Name="stack" VerticalAlignment="Top">
+<Grid.RowDefinitions>
+<RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+</Grid.RowDefinitions>
+<Grid Name="strip" Grid.Row="0" Background="#01000000" HorizontalAlignment="Center">
+<Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
+<Thumb Name="grip" Width="36" HorizontalAlignment="Left" Cursor="SizeAll" Focusable="False" AutomationProperties.Name="拖动浮窗" ToolTip="拖动浮窗 · 拖到顶部停靠">
+<Thumb.Template><ControlTemplate TargetType="Thumb">
+<Grid Background="#01000000">
+<Border Name="handle" Width="24" Height="28" CornerRadius="12" Background="#E5E1E1E3" Opacity="0">
+<Path Width="8" Height="14" Stroke="#55565A" StrokeThickness="2.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M1.4,1.5 l0.1,0 M6.4,1.5 l0.1,0 M1.4,7 l0.1,0 M6.4,7 l0.1,0 M1.4,12.5 l0.1,0 M6.4,12.5 l0.1,0"/>
+</Border>
+</Grid></ControlTemplate></Thumb.Template></Thumb>
+<Border Name="pill" Width="240" Height="36" Margin="38,0" CornerRadius="18" Background="#F5E0E0E2" BorderBrush="#30000000" BorderThickness="1" Padding="8,1,2,1" HorizontalAlignment="Center">
+<Border.Effect><DropShadowEffect ShadowDepth="2" BlurRadius="12" Opacity="0.24"/></Border.Effect>
+<DockPanel LastChildFill="True">
+<Button Name="stop" DockPanel.Dock="Right" Background="#3B3B3E" Width="24" MinWidth="24" Height="24" Margin="0,0,3,0" Visibility="Collapsed" ToolTip="停止" AutomationProperties.Name="停止"><Border Background="#FCFCFC" CornerRadius="1.5" Width="9" Height="9"/></Button>
+<Button Name="send" Visibility="Collapsed" DockPanel.Dock="Right" Content="↑" FontSize="18" Foreground="White" Background="#232328" ToolTip="发送"/>
+<Button Name="mic" DockPanel.Dock="Right" Foreground="#36363B" ToolTip="连续语音 · Ctrl + D">
+<Path Data="M 6,1 C 3,1 3,5 3,6 L3,8 A3,3 0 0 0 9,8 L9,4 Q9,1 6,1 M1,8 C1,15 11,15 11,8 M6,13 L6,15 M4,15 L8,15" Width="11" Height="14" Stretch="Uniform" Stroke="#35353A" StrokeThickness="1.1" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+</Button>
+<Grid><TextBlock Name="hint" Text="Control computer" VerticalAlignment="Center" Foreground="#454549" FontSize="13" Margin="6,0,0,1" IsHitTestVisible="False"/>
+<TextBox Name="input" AutomationProperties.Name="Control computer" Background="Transparent" CaretBrush="#161619" Foreground="#161619" BorderThickness="0" MaxLength="2000" Padding="4,0" VerticalContentAlignment="Center" FontSize="13"/></Grid>
+</DockPanel></Border>
+<Button Name="close" IsHitTestVisible="False" Opacity="0" AutomationProperties.Name="隐藏 Skydive" Content="×" FontSize="17" Background="#EEE1E1E3" Foreground="#232329" Visibility="Visible" Width="30" HorizontalAlignment="Right" Margin="0,0,2,0" ToolTip="收起并停止"/>
+</Grid>
+<StackPanel Name="activity" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,7,0,0">
+<Grid Name="bloom" Width="26" Height="26" RenderTransformOrigin="0.5,0.5">
+<Grid.RenderTransform><TransformGroup><ScaleTransform/><RotateTransform/></TransformGroup></Grid.RenderTransform>
+<Path Stretch="Uniform" Fill="#F0DFDFE1" Data="M 12,1 C 14,-1 18,1 19,3 C 22,3 24,6 24,9 C 27,12 26,15 24,17 C 25,21 21,23 18,23 C 16,27 11,27 9,24 C 5,25 2,22 2,19 C -1,17 -1,13 1,11 C 0,7 3,5 6,5 C 7,2 9,1 12,1Z"/>
+</Grid>
+<Border Background="#F6DDDDE0" CornerRadius="14" Margin="0,7,0,0" Padding="10,6" MaxWidth="380">
+<StackPanel Orientation="Horizontal">
+<Path Stroke="#626266" StrokeThickness="1" Width="12" Height="12" Data="M1,10 A5.5,5.5 0 1 1 11,10 M6,7 L4,3 M5,7 A1,1 0 1 1 7,7 A1,1 0 1 1 5,7" Margin="0,0,6,0"/>
+<TextBlock Name="progress" Foreground="#212123" FontSize="11" Text="正在处理" MaxWidth="330" TextTrimming="CharacterEllipsis"/>
+</StackPanel></Border></StackPanel>
+<Border Name="live" Grid.Row="2" CornerRadius="16" Padding="12,5" Background="#F6DDDDE0" Visibility="Collapsed" Margin="0,7,0,0" HorizontalAlignment="Center" MaxWidth="402">
+<DockPanel><StackPanel Name="meter" Orientation="Horizontal" Height="21" VerticalAlignment="Center" Margin="0,0,8,0"/>
+<ScrollViewer Name="speechTail" MaxHeight="40" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" Focusable="False">
+<TextBlock Name="transcript" FontSize="13" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" Foreground="#242427"/>
+</ScrollViewer></DockPanel></Border>
+<Border Name="detail" Grid.Row="3" Visibility="Collapsed" Background="#FAE4E4E6" CornerRadius="17" BorderBrush="#27000000" TextElement.Foreground="#252527" BorderThickness="1" Margin="0,6,0,0" Padding="12,8">
+<Border.Effect><DropShadowEffect BlurRadius="15" ShadowDepth="3" Opacity=".3"/></Border.Effect>
+<StackPanel>
+<DockPanel Name="header" Visibility="Collapsed" Background="Transparent">
+<Path Margin="3,0,10,0" VerticalAlignment="Center" Fill="#333336" Data="M9 1Q12 -1 15 1Q20 1 21 5Q25 8 23 13Q24 17 19 20Q17 25 11 23Q6 24 4 20Q0 18 1 13Q-1 9 2 6Q3 2 7 2ZM7.6 10L9.9 16.3Q11 18.6 13 16.9L14 14L17 13Q19 11 16.6 9.9L10 7.6Q7 7 7.6 10Z"/>
+<Button Name="settings" Foreground="#222" DockPanel.Dock="Right" Content="•••" ToolTip="设置"/>
+<Button Name="choose" DockPanel.Dock="Right" Content="跟随当前应用 ▾" MaxWidth="190" Foreground="#36363A"/>
+
+<TextBlock Name="brand" Text="Skydive" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+</DockPanel>
+
+<ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="130"><TextBlock Name="status" Text="" Foreground="#242427" TextWrapping="Wrap" Margin="6,7,6,9"/></ScrollViewer>
+<StackPanel Name="controls" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,8">
+<CheckBox Name="systemDrag" Content="使用系统鼠标" ToolTip="仅本次允许移动系统鼠标，按 Esc 中止" VerticalAlignment="Center" Margin="0,0,15,0" Foreground="#343437" Visibility="Collapsed"/>
+<Button Name="reject" Foreground="#222" Content="取消"/><Button Name="approve" Background="#334975" Content="确认执行"/>
+</StackPanel>
+<StackPanel Name="options" Visibility="Collapsed" Margin="6,4,6,10">
+<TextBlock Text="窗口共享范围" Margin="0,3"/>
+<ComboBox Name="vision" SelectedIndex="0"><ComboBoxItem Content="只发送控件名称"/><ComboBoxItem Content="控件 + 本机 OCR 识别的文字"/><ComboBoxItem Content="控件 + 窗口截图（保存在 DSH 附件并发给模型）"/></ComboBox>
+<TextBlock Text="DSH 模型 · 图片模式需要视觉模型" Margin="0,5,0,3"/>
+<ComboBox Name="models"/>
+<TextBlock Text="操作速度" Margin="0,5,0,3"/>
+<ComboBox Name="speed" SelectedIndex="1"><ComboBoxItem Content="谨慎"/><ComboBoxItem Content="均衡"/><ComboBoxItem Content="快速"/></ComboBox>
+<UniformGrid Columns="2">
+<StackPanel Margin="0,0,4,0">
+<TextBlock Text="浮窗动画" Margin="0,5,0,3"/>
+<ComboBox Name="animations" SelectedIndex="0"><ComboBoxItem Content="跟随系统"/><ComboBoxItem Content="开启动画"/><ComboBoxItem Content="减少动态效果"/></ComboBox>
+</StackPanel>
+<StackPanel Margin="4,0,0,0">
+<TextBlock Text="浮窗位置" Margin="0,5,0,3"/>
+<ComboBox Name="dock" SelectedIndex="1"><ComboBoxItem Content="左上角"/><ComboBoxItem Content="顶部中央"/><ComboBoxItem Content="右上角"/></ComboBox>
+</StackPanel>
+</UniformGrid>
+<TextBlock Text="全局呼出快捷键" Margin="0,5,0,3"/>
+<ComboBox Name="hot" SelectedIndex="0"><ComboBoxItem Content="Ctrl + Alt + Space"/><ComboBoxItem Content="Ctrl + Shift + Space"/><ComboBoxItem Content="Alt + Shift + S"/><ComboBoxItem Content="关闭快捷键"/></ComboBox>
+<TextBlock Name="hotNotice" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0"/>
+<TextBlock Text="自定义指令" Margin="0,5,0,3"/>
+<TextBox Name="custom" MaxLength="1500" Height="50" TextWrapping="Wrap" AcceptsReturn="True" Padding="5"/>
+<CheckBox Name="read" Foreground="#242426" Margin="0,7" Content="朗读回答"/>
+<CheckBox Name="auto" IsChecked="True" Foreground="#242426" Content="自动导航 · 标签、滚动、指定的导航按钮或已点名窗口"/>
+<Button Name="guideOpen" HorizontalAlignment="Left" Foreground="#334975" Content="重新查看使用引导"/>
+<WrapPanel Margin="0,6,0,0"><Button Name="clear" Foreground="#222" Content="清除标注"/><Button Name="reset" Foreground="#222" Content="新对话"/><Button Name="quit" Foreground="#222" Content="退出"/><Button Name="save" Content="保存设置" Background="#334975"/></WrapPanel>
+</StackPanel>
+</StackPanel></Border></Grid></Window>

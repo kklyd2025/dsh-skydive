@@ -1,0 +1,10 @@
+# Only the Windows plugin entry and UI belong in a core package.
+# Use package-windows.py for the separate local bundle with speech assets.
+/*
+!/index.js
+!/client.js
+!/cordis.patch.yml
+!/Skydive.exe
+!/Bar.xaml
+!/package.json
+!/README.md
