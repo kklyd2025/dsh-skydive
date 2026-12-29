@@ -122,7 +122,7 @@ partial class Dive {
        }
        if(quiet<14)throw new Exception("desktop still in use");
        try{await FeedSpeech(engine,wave,true);}
-       finally{Record("chain peak audio queue ms="+engine.PeakFrames*50);}
+       finally{Record("chain peak audio queue ms="+engine.PeakQueueMs);}
        await engine.ReviewsDone();
        for(int i=0;i<550&&(!ended||busy||speechActing)&&listener==engine;i++){
          if(!ended&&!busy&&!speechActing&&resultVisible&&status.Text.Contains("已停止"))break;

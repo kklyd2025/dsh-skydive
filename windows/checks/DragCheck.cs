@@ -75,7 +75,7 @@ partial class Dive {
            if(!PointerMessage(previewStart,0x8011,0,IntPtr.Zero))throw new Exception("panel replace");
            await Task.Delay(300);
            if(TestTitle(w.handle)!="replaced")throw new Exception("replacement not ready");
-           Confirm();await Task.Delay(900);
+           Confirm(true);await Task.Delay(900);
            if(TestTitle(w.handle)!="replaced"||busy||dragPreview!=null)throw new Exception("stale drag "+status.Text);
            Record("drag stale blocked");
            view=await Task.Run(()=>Observe(w.handle,app.Id,0));
@@ -85,7 +85,7 @@ partial class Dive {
          POINT before,at;
          if(!GetCursorPos(out before))throw new Exception("cursor unavailable");
          int samples=0;bool changed=false;
-         Confirm();
+         Confirm(true);
          for(int i=0;i<450&&busy&&!paused;i++){
            await Task.Delay(12);
            if(!GetCursorPos(out at)||Movement(before,at))changed=true;

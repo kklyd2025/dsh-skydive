@@ -67,7 +67,7 @@ partial class Dive {
            while(!feeding.IsCompleted&&!final&&spoken.Count==0)await Task.Delay(12);
            var button=Btn("stop");
            if(final||busy||spoken.Count!=1||spoken[0]!="打开设置"||!button.IsVisible||!button.IsEnabled||
-              !button.IsHitTestVisible||button.ActualWidth<20||Btn("mic").IsVisible)
+              !button.IsHitTestVisible||button.ActualWidth<20||!Btn("mic").IsVisible||!Btn("mic").IsHitTestVisible)
              throw new Exception("stop unavailable between clauses");
            Record("speech stop visible after tab");
            // Screenshot rendering is synchronous. Keep it out of the timed

@@ -1,6 +1,9 @@
 using System;
+using System.Linq;
 using System.Text;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 
@@ -16,7 +19,67 @@ partial class Dive {
    recent=h;recentProcess=0;
    if(h!=IntPtr.Zero)GetWindowThreadProcessId(h,out recentProcess);
  }
- static bool pinned;
+ static volatile bool pinned;
+ // Sample only the handle and process on the audio producer. Reuse the
+ // same object until the foreground changes, so A -> B -> A still counts.
+ internal sealed class SpeechWindow {
+   readonly IntPtr handle;
+   readonly int process;
+   public SpeechWindow(IntPtr h,int p){handle=h;process=p;}
+   public bool Matches(IntPtr h,int p){return handle==h&&process==p;}
+ }
+ static SpeechWindow ReadSpeechWindow(SpeechWindow previous){
+   if(pinned||hwnd==IntPtr.Zero)return null;
+   var h=GetForegroundWindow();
+   if(h==hwnd)h=recent;
+   int process=0;
+   if(h!=IntPtr.Zero)GetWindowThreadProcessId(h,out process);
+   return previous!=null&&previous.Matches(h,process)?previous:new SpeechWindow(h,process);
+ }
+ // A provider can outlive the caller's timeout. Never queue focus behind
+ // it or treat a late success as permission to continue a different task.
+ static readonly SemaphoreSlim focusProvider=new SemaphoreSlim(1,1);
+ // Require two consecutive observations of the requested foreground.
+ // If it appeared and vanished, a background fallback is no longer safe.
+ enum FocusResult {Waiting,Arrived,Denied,Interrupted}
+ sealed class FocusProbe {
+   internal const int limit=1120;
+   readonly IntPtr origin,wanted;
+   long first=-1;
+   internal FocusProbe(IntPtr before,IntPtr destination){origin=before;wanted=destination;}
+   internal FocusResult Observe(IntPtr active,long elapsed,int deadline=limit){
+     if(elapsed<0||elapsed>deadline+150||wanted==IntPtr.Zero)return FocusResult.Interrupted;
+     if(active==wanted&&wanted!=IntPtr.Zero){
+       if(first<0)first=elapsed;
+       else if(elapsed-first>=40)return FocusResult.Arrived;
+     }else if(first>=0||active!=IntPtr.Zero&&active!=origin)return FocusResult.Interrupted;
+     if(elapsed<deadline||first>=0)return FocusResult.Waiting;
+     return active==origin&&active!=IntPtr.Zero&&active!=wanted?FocusResult.Denied:FocusResult.Interrupted;
+   }
+ }
+ static async Task<bool?> RequestFocus(int limitMs,Func<bool> current,Func<Func<bool>,bool> focus){
+   if(!current()||!focusProvider.Wait(0))return null;
+   int expired=0;
+   var elapsed=System.Diagnostics.Stopwatch.StartNew();
+   Func<bool> valid=()=>Volatile.Read(ref expired)==0&&elapsed.ElapsedMilliseconds<limitMs&&current();
+   Task<bool> worker;
+   try{
+     worker=Task.Run(()=>{
+       try{return valid()&&focus(valid);}
+       finally{focusProvider.Release();}
+     });
+   }catch{focusProvider.Release();throw;}
+   using(var timeout=new CancellationTokenSource()){
+     if(await Task.WhenAny(worker,Task.Delay(limitMs,timeout.Token)).ConfigureAwait(false)!=worker){
+       Interlocked.Exchange(ref expired,1);
+       ObserveLateProvider(worker);
+       return null;
+     }
+     timeout.Cancel();
+     var accepted=await worker.ConfigureAwait(false);
+     return valid()?(bool?)accepted:null;
+   }
+ }
  // Only an explicitly named destination may request accessibility focus.
  // Provider queries can block, so repeat the input and task checks after them.
  static bool FocusNamedWindow(Shared destination,IntPtr origin,uint stamp,Func<bool> current){
@@ -38,25 +101,125 @@ partial class Dive {
  static Shared waitingFocus;
  static string focusTail;
  static DateTime focusUntil;
+ // Track only uninterrupted typing of a resume command. Erasing a draft
+ // or editing a different instruction must not restore the original consent.
+ sealed class ResumeInput {
+   int clean=inputChanges,seen=inputChanges;
+   string prefix="";
+   int typed=inputChanges;
+   bool erased;
+   internal bool Editing{get{return !erased&&typed==inputChanges&&input.Text.Length>0;}}
+   internal bool Clean{get{return clean==inputChanges;}}
+   internal void Changed(){
+     var text=input.Text;
+     erased|=text.Length==0||inputChanges!=unchecked(typed+1);
+     typed=inputChanges;
+     if(prefix==null||inputChanges!=unchecked(seen+1)||text.Length<=prefix.Length||text.Length>12||
+        !text.StartsWith(prefix,StringComparison.Ordinal)){
+       prefix=null;return;
+     }
+     prefix=text;seen=inputChanges;
+   }
+   internal void ClearResume(){
+     int before=inputChanges;
+     bool exact=seen==before&&prefix==input.Text&&IsResume(prefix);
+     input.Clear();
+     if(exact&&inputChanges==unchecked(before+1)&&input.Text.Length==0){
+       clean=seen=inputChanges;prefix="";erased=false;
+     }
+   }
+ }
+ // Bind the individual Continue gesture, not the whole pause. Speaking
+ // or typing Continue is allowed before the gesture. Another one during
+ // a lookup must not re-authorize the first, even if the box is empty again.
+ sealed class FocusAttempt {
+   readonly LaunchAudio audio=new LaunchAudio();
+   readonly int ticket=seq,request=requestGeneration,edits=inputChanges,speech=speechEpoch;
+   internal bool Current(bool selected=false){
+     return seq==ticket&&requestGeneration==request&&inputChanges==edits&&input.Text.Length==0&&
+       speechEpoch==(selected?unchecked(speech+1):speech)&&audio.Current();
+   }
+   // End retires the old request, CancelSpeech resets the utterance.
+   // Staging the remaining text should produce exactly one TextChanged.
+   internal bool Released(string staged=null){
+     return !busy&&!paused&&focusWait==null&&seq==unchecked(ticket+1)&&requestGeneration==request&&
+       speechEpoch==unchecked(speech+1)&&inputChanges==(staged==null?edits:unchecked(edits+1))&&
+       input.Text==(staged??"")&&audio.Current()&&CanCommit(seq);
+   }
+ }
+ sealed class FocusWait {
+   readonly ReadSettings settings=new ReadSettings();
+   readonly Shared destination=CopyWindow(waitingFocus);
+   readonly Shared[] windows=shared.Select(CopyWindow).ToArray();
+   readonly string[] path=(string[])route.Clone();
+   readonly string tail=focusTail,command=task;
+   readonly IntPtr source=target;
+   readonly int token=seq,request=requestGeneration,process=pid,step=leg;
+   readonly bool scope=pinned;
+   readonly int started;
+   internal readonly ResumeInput edits=new ResumeInput();
+   internal FocusWait(int now){started=now;}
+   internal bool Expired(int now){
+     return DateTime.UtcNow>=focusUntil||unchecked((uint)(now-started))>=60000;
+   }
+   internal bool Valid(){
+     return focusWait==this&&busy&&paused&&token==seq&&request==requestGeneration&&scope==pinned&&
+       edits.Clean&&input.Text.Length==0&&source==target&&process==pid&&command==task&&
+       step==leg&&path.SequenceEqual(route)&&windows.Length==shared.Count&&
+       !windows.Where((w,i)=>!SameWindow(w,shared[i])).Any()&&
+       settings.Current()&&!Expired(Environment.TickCount)&&SameWindow(destination,waitingFocus)&&tail==focusTail;
+   }
+   // Either lookup may dispatch a new command. Never borrow its wait,
+   // even if the replacement names exactly the same destination.
+   internal FocusResult CheckFocus(Func<IntPtr,Shared> identity,Func<IntPtr> front,FocusAttempt attempt=null){
+     if(attempt==null)attempt=new FocusAttempt();
+     if(!Valid()||!attempt.Current()||!SameWindow(destination,identity(destination.handle))||
+        !Valid()||!attempt.Current())return FocusResult.Interrupted;
+     var active=front();
+     if(!Valid()||!attempt.Current())return FocusResult.Interrupted;
+     if(active!=destination.handle)return FocusResult.Waiting;
+     return CanCommit(token)?FocusResult.Arrived:FocusResult.Denied;
+   }
+ }
+ static FocusWait focusWait;
  static void AwaitFocus(Shared w,string tail){
+   routeFocus=null;
    if(!ValidWindow(w)){End("目标窗口已改变，请重新下达指令");return;}
    CancelSpeech();background=null;indicated=null;
    waitingFocus=w;focusTail=tail;focusUntil=DateTime.UtcNow.AddSeconds(60);
    busy=true;paused=false;Panel("stop",true);
    Pause("请先切到「"+w.name+"」，60 秒内点继续或说继续");
+   if(busy&&paused&&waitingFocus==w)focusWait=new FocusWait(Environment.TickCount);
  }
  static void ResumeFocus(){
    if(input.Text.Length!=0)return;
-   var w=waitingFocus;
-   if(pinned||DateTime.UtcNow>=focusUntil||!ValidWindow(w)){
+   var wait=focusWait;
+   if(wait==null||!wait.Valid()){
+     End("等待已超时、输入或目标窗口已改变，请重新下达指令");return;
+   }
+   if(routeFocus!=null){
+     var owner=routeFocus;
+     int token=seq;
+     try{owner.Resume();}
+     catch(Exception e){if(seq==token&&routeFocus==owner&&wait==focusWait)End(e.Message);}
+     return;
+   }
+   var w=CopyWindow(waitingFocus);
+   var attempt=new FocusAttempt();
+   var result=pinned?FocusResult.Interrupted:wait.CheckFocus(TrailIdentity,FrontApp,attempt);
+   if(wait!=focusWait||routeFocus!=null)return;
+   if(result==FocusResult.Interrupted){
      End("等待已超时或目标窗口已改变，请重新下达指令");return;
    }
-   if(FrontApp()!=w.handle){status.Text="已暂停 · 请先切到「"+w.name+"」再继续";return;}
+   if(result==FocusResult.Waiting){status.Text="已暂停 · 请先切到「"+w.name+"」再继续";return;}
+   if(result!=FocusResult.Arrived)return;
    var tail=focusTail;
    End("");CancelSpeech();RememberHandle(w.handle);
+   if(!attempt.Released())return;
    shared.Clear();shared.Add(w);target=w.handle;pid=w.process;last="";view=null;
    if(tail.Length==0){End("已切换到 "+w.name);return;}
-   input.Text=tail;Submit(null,true);
+   input.Text=tail;
+   if(attempt.Released(tail))Submit(null,true);
  }
  static bool Eligible(IntPtr h){
    if(h==IntPtr.Zero||h==hwnd||!IsWindowVisible(h)||IsIconic(h))return false;
@@ -76,6 +239,13 @@ partial class Dive {
    if(foreground==hwnd&&Eligible(recent)&&GetWindowThreadProcessId(recent,out process)!=0&&process==recentProcess)return recent;
    return IntPtr.Zero;
  }
+ static Shared WindowIdentity(IntPtr h){
+   int process;
+   var title=new StringBuilder(512);
+   if(h==IntPtr.Zero||GetWindowThreadProcessId(h,out process)==0||
+      GetWindowText(h,title,title.Capacity)<=0||title.Length==title.Capacity-1)return null;
+   return new Shared{handle=h,process=process,name=title.ToString()};
+ }
  static void RememberApp(){
    RememberHandle(FrontApp());
  }
@@ -86,7 +256,7 @@ partial class Dive {
    if(!Eligible(h))h=IntPtr.Zero;
    int process=0;
    if(h!=IntPtr.Zero)GetWindowThreadProcessId(h,out process);
-   if(h!=target||pid!=process){indicated=null;last="";view=null;ClearMarkers();}
+   if(h!=target||pid!=process){indicated=null;foundFiles=null;last="";view=null;ClearMarkers();}
    shared.Clear();target=h;pid=process;
    if(h!=IntPtr.Zero){
      var title=new StringBuilder(150);if(diagnosticTarget==IntPtr.Zero||diagnosticTarget==h)GetWindowText(h,title,title.Capacity);
@@ -97,6 +267,7 @@ partial class Dive {
    choose.Content="跟随当前应用 ▾";
  }
  static bool SpeechTargetMatches(){
+   if(spokenFocus!=null)return spokenFocus.Accepts(GetForegroundWindow());
    if(pinned)return true;
    if(spokenWindow!=null){
      var current=GetForegroundWindow();
@@ -107,10 +278,5 @@ partial class Dive {
    int process;
    return FrontApp()==target&&(target==IntPtr.Zero||
      (GetWindowThreadProcessId(target,out process)!=0&&process==pid));
- }
- static void Unpin(){
-   pinned=false;recent=IntPtr.Zero;
-   shared.Clear();target=IntPtr.Zero;last="";view=null;
-   FollowApp();
  }
 }

@@ -8,3 +8,6 @@
 !/Bar.xaml
 !/package.json
 !/README.md
+!/icon.png
+!/locale/
+!/locale/*.json

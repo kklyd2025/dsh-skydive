@@ -58,7 +58,7 @@ partial class Dive {
      var field=selection.writer;
      if(selection.sourceNote==null||selection.from.handle!=w.handle||selection.to.handle!=to.handle||
         selection.text!="星河"+code||field.Current.Value!="旧内容")throw new Exception("note preview");
-     edit.Signal(0xb1,0,2);Confirm();
+     edit.Signal(0xb1,0,2);Confirm(true);
      for(int i=0;i<120&&busy;i++)await Task.Delay(85);
      if(busy||field.Current.Value!="旧内容"||!status.Text.Contains("变化"))throw new Exception("selection drift "+status.Text);
      Record("note changed selection blocked");
@@ -67,7 +67,7 @@ partial class Dive {
      if(selection.from.handle!=w.handle||selection.to.handle!=to.handle||selection.text!="星河"+code)throw new Exception("source changed");
      var reviewed=selection;
      uint inputBefore=LastInput();
-     Confirm();
+     Confirm(true);
      for(int i=0;i<150&&busy&&(!paused||selection==reviewed&&reviewed.started);i++)await Task.Delay(85);
      Record("note dispatched="+reviewed.dispatched+" destination exact="+(field.Current.Value=="星河"+code));
      Record("note input changed during transfer="+(inputBefore!=LastInput()));
@@ -76,12 +76,12 @@ partial class Dive {
      string append="把"+blue+"里选中文字另起一行追加到"+alias+"的正文"+(focus?"然后切换到"+alias:"");
      input.Text=append;Submit();await WaitBatch(0);
      if(selection.targetNote==null||selection.output!=expected||selection.to.handle!=w.handle||selection.from.handle!=from.handle)throw new Exception("append preview");
-     Confirm();await Task.Delay(110);Stop();await Task.Delay(900);
+     Confirm(true);await Task.Delay(110);Stop();await Task.Delay(900);
      if(edit.Read(4096)!=original)throw new Exception("cancel wrote text");
      Record("note cancel verified");
      input.Text=append;Submit();await WaitBatch(0);
      if(selection.targetNote==null||selection.targetNote.edit!=edit.edit||selection.output!=expected||selection.from.handle!=from.handle||selection.old!=original)throw new Exception("preview changed");
-     Confirm();
+     Confirm(true);
      if(handoff){
        for(int j=0;j<150&&busy&&!paused&&!afterTransfer;j++)await Task.Delay(30);
        if(!busy||paused||!afterTransfer||batch==null||batch.plans.Count!=0||selection!=null||

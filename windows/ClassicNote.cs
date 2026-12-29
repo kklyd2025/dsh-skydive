@@ -17,6 +17,9 @@ partial class Dive {
 
    [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",ExactSpelling=true)]
    static extern IntPtr Native(IntPtr h,uint msg,IntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr result);
+   internal static bool BodyLabel(string label){
+     return label==""||label=="正文"||label=="编辑区"||label=="文本编辑器";
+   }
    public Shared window;
    public IntPtr edit;
    public int[] Id {get{return new[]{-1,window.process,window.handle.ToInt32(),edit.ToInt32()};}}
@@ -87,13 +90,17 @@ partial class Dive {
      return part;
    }
    public void Write(SelectionPlan plan,Func<bool> valid){
-     if(!valid()||!ValidWindow(window)||Read(4096)!=plan.old||plan.output.IndexOf('\0')>=0)
+     if(plan.dispatched||!valid()||!ValidWindow(window)||Read(4096)!=plan.old||plan.output.IndexOf('\0')>=0)
        throw new Exception("记事本内容或目标已变化");
-     int start=plan.append?plan.old.Length:0;
-     string insert=plan.output.Substring(start);
-     if(!valid())throw new OperationCanceledException();
-     Signal(0x00b1,start,plan.old.Length);
-     if(!valid()||!ValidWindow(window)||Read(4096)!=plan.old||Signal(0x00b0)!=((uint)plan.old.Length<<16|(uint)start)||!valid())
+     bool span=plan.edit!=null&&plan.matches==1;
+     int start=span?plan.offset:plan.append?plan.old.Length:0;
+     int end=span?start+plan.length:plan.old.Length;
+     string insert=span?plan.text:plan.output.Substring(start);
+     if(Bounds(edit)!=plan.field.rect||!valid())throw new OperationCanceledException();
+     // A user selection is evidence, never recreate it after a change.
+     if(plan.edit==null||!plan.edit.Selection)Signal(0x00b1,start,end);
+     if(!valid()||!ValidWindow(window)||Read(4096)!=plan.old||Signal(0x00b0)!=((uint)end<<16|(uint)start)||
+        Bounds(edit)!=plan.field.rect||!valid())
        throw new Exception("目标已变化，已停止写入");
      UIntPtr result;
      plan.dispatched=true;

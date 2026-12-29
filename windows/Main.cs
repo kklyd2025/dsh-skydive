@@ -33,10 +33,12 @@ partial class Dive {
  }
  static string pref=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DSH-Skydive","settings.json");
  class Options {
+   public int settingsVersion{get{return 1;}}
    public int dock{get;set;}
    public int animations{get;set;}
    public string custom{get;set;} public int speed{get;set;} public int hot{get;set;}
    public bool? autoNavigate{get;set;} public bool read{get;set;} public string model{get;set;}
+   public bool voiceDraft{get;set;}
  }
  static Options opt=new Options{speed=1};
  static ComboBox Combo(string n){return (ComboBox)bar.FindName(n);}
@@ -55,7 +57,7 @@ partial class Dive {
  }
  static void HotNotice(string failure){
    var notice=(TextBlock)bar.FindName("hotNotice");
-   notice.Text=failure??HotWarning();
+   notice.Text=failure??((preferences==null?"":preferences.warning)+HotWarning());
    notice.Foreground=System.Windows.Media.Brushes.DarkRed;
    if(notice.Text==""){
      notice.Text="停止任务   Ctrl + Alt + Esc";
@@ -81,47 +83,73 @@ partial class Dive {
    if(activeHot<0||activeHot>=3||id!=10+activeHot)return;
    if((value&15)==HotMods(activeHot)&&((value>>16)&65535)==HotKey(activeHot))Toggle();
  }
- static void Save(){
-   if(!Hot(Combo("hot").SelectedIndex)){Combo("hot").Focus();return;}
-   int dock=Combo("dock").SelectedIndex-1;
-   if(dock!=opt.dock){opt.dock=dock;ApplyDock(DockWork(hwnd),dock);}
+ static void ReadModelChoice(){
+   var id=Combo("models").SelectedItem as string;
+   if(!String.IsNullOrEmpty(id))opt.model=id;
+ }
+ static void ReadOptions(){
+   opt.dock=Combo("dock").SelectedIndex-1;
    opt.animations=Combo("animations").SelectedIndex;
    opt.custom=((TextBox)bar.FindName("custom")).Text;
    opt.autoNavigate=Check("auto");opt.read=Check("read");opt.hot=Combo("hot").SelectedIndex;opt.speed=Combo("speed").SelectedIndex;
-   opt.model=(string)Combo("models").SelectedItem;
-   Panel("options",false);status.Text=Scope();
-   try{Directory.CreateDirectory(Path.GetDirectoryName(pref));File.WriteAllText(pref,json.Serialize(opt));}
-   catch(Exception e){status.Text=e.Message;}
+   opt.voiceDraft=Check("voiceDraft");
+   ReadModelChoice();
+ }
+ static bool Save(bool explicitSave=false){
+   if(!explicitSave&&preferences.warning!=""){
+     HotNotice(preferences.warning);return false;
+   }
+   if(!Hot(Combo("hot").SelectedIndex)){Combo("hot").Focus();return false;}
+   int prior=opt.dock;
+   ReadOptions();
+   if(prior!=opt.dock)ApplyDock(DockWork(hwnd),opt.dock);
+   try{preferences.Store(opt,true);}
+   catch(Exception e){
+     HotNotice("当前设置仅本次有效，保存失败。"+e.Message);return false;
+   }
+   HotNotice(null);Panel("options",false);
+   status.Text=preferences.recovery==null?Scope():"设置已保存，原文件副本位于 "+preferences.recovery;
+   return true;
  }
  static void Reset(){
    Stop();Mute();undoLayout=null;shared.Clear();target=IntPtr.Zero;last="";task="";steps.Clear();view=null;input.Clear();
    pinned=false;recent=IntPtr.Zero;choose.Content="跟随当前应用 ▾";choose.ToolTip=null;status.Text="对话和共享已清空";
  }
- static void Init(){
-   Motion();
-   EnableFileInput();
-   try{var o=json.Deserialize<Options>(File.ReadAllText(pref));if(o.hot>=0&&o.hot<=3&&o.speed>=0&&o.speed<3)opt=o;}catch{}
+ static void LoadOptions(){
+   opt=preferences.Load();
    Combo("hot").SelectedIndex=opt.hot;Combo("speed").SelectedIndex=opt.speed;
    opt.dock=Math.Sign(opt.dock);
    Combo("dock").SelectedIndex=opt.dock+1;
    Combo("animations").SelectedIndex=opt.animations>=0&&opt.animations<=2?opt.animations:0;
    ((CheckBox)bar.FindName("auto")).IsChecked=opt.autoNavigate??true;
    ((CheckBox)bar.FindName("read")).IsChecked=opt.read;
+   ((CheckBox)bar.FindName("voiceDraft")).IsChecked=opt.voiceDraft;
    ((TextBox)bar.FindName("custom")).Text=opt.custom??"";
+ }
+ static void Init(){
+   Motion();
+   EnableFileInput();
+   preferences=new Preferences(pref);
+   LoadOptions();
    ((DockPanel)bar.FindName("header")).MouseLeftButtonDown+=DragBar;
    BindGuide();
-   input.TextChanged+=delegate{Panel("hint",input.Text.Length==0);if(input.Text.Length>0)CloseGuide(false);};
-   send.Click+=delegate{Submit();};choose.Click+=delegate{Pick();};
+   input.TextChanged+=delegate{
+     RecordInputChange();
+     ForgetHeard();if(input.Text.Length>0)CloseGuide(false);
+   };
+   var editHeard=bar.FindName("editHeard") as Button;
+   if(editHeard!=null)new ReviewGesture(editHeard,EditHeard).Bind();
+   new ReviewGesture(send,()=>Submit()).Bind();choose.Click+=delegate{Pick();};
    Btn("stop").Click+=delegate{Stop();};Btn("close").Click+=delegate{Toggle();};
-   Btn("mic").Click+=delegate{Voice();};Btn("reset").Click+=delegate{Reset();};
-   Btn("approve").Click+=delegate{Confirm();};Btn("reject").Click+=delegate{Stop();};
+   Btn("mic").Click+=delegate{MicClick();};Btn("reset").Click+=delegate{Reset();};
+   new ReviewGesture(Btn("approve"),()=>Confirm(true),confirmOnRelease:true).Bind();Btn("reject").Click+=delegate{Stop();};
    Btn("clear").Click+=delegate{Stop();Panel("options",false);};
    Btn("quit").Click+=delegate{bar.Close();};
    Btn("settings").Click+=delegate{
      if(busy)Stop();Mute();
      if(((FrameworkElement)bar.FindName("options")).IsVisible)Save();else Panel("options",true);
    };
-   Btn("save").Click+=delegate{Save();};
+   Btn("save").Click+=delegate{Save(true);};
    bar.PreviewKeyDown+=(s,e)=>{
      if(filming){e.Handled=true;if(e.Key==Key.Escape)HideBar();return;}
      if(dismissing){e.Handled=true;return;}
@@ -133,7 +161,15 @@ partial class Dive {
    };
    hwnd=new WindowInteropHelper(bar).Handle;
    HwndSource.FromHwnd(hwnd).AddHook((IntPtr h,int msg,IntPtr wp,IntPtr lp,ref bool handled)=>{
-     if(msg==6&&(wp.ToInt64()&65535)!=0&&!busy&&!pinned&&Eligible(lp))RememberHandle(lp);
+     if(msg==6&&(wp.ToInt64()&65535)!=0&&!pinned){
+       if(draft!=null)draft.BarActivated(lp);
+       // Clicking the bar makes it foreground before the approval event.
+       // Capture only its immediate predecessor. ResumeLaunch still checks
+       // executable identity, title and user takeover before a single read.
+       if(busy&&paused&&waitingLaunch!=null)RememberHandle(Eligible(lp)?lp:IntPtr.Zero);
+       else if(!busy&&Eligible(lp))RememberHandle(lp);
+       if(WatchingAnswer)WatchAnswer(lp);
+     }
      if(msg==786){HotMessage(wp.ToInt32(),lp.ToInt64());handled=true;}return IntPtr.Zero;
    });
    var menu=new Forms.ContextMenu();
@@ -154,10 +190,34 @@ partial class Dive {
    bar.StateChanged+=delegate{if(bar.WindowState==WindowState.Minimized)HideBar();};
    bar.Closed+=delegate{if(activeHot>=0&&activeHot<3)UnregisterHotKey(hwnd,10+activeHot);if(stopHot)UnregisterHotKey(hwnd,2);Mute();Silence();tray.Dispose();trayIcon.Dispose();};
    var tick=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(40)};
-   tick.Tick+=delegate{MonitorInput();};
+   tick.Tick+=delegate{MonitorInput();ReportNativeBusy(busy||CanStopSpeech());};
    WhileVisible(tick);
  }
+ static bool reportedBusy;
+ static void ReportNativeBusy(bool value){
+   if(reportedBusy==value)return;
+   reportedBusy=value;
+   Say(new{nativeBusy=value});
+ }
+ static int hostStops;
+ static bool HostStopPending{get{
+   var channel=hostChannel;
+   return System.Threading.Volatile.Read(ref hostStops)!=0||channel!=null&&channel.Closed;
+ }}
+ static bool HostStopLine(string line,out long number){
+   number=0;
+   if(line=="{\"stop\":true}")return true;
+   const string prefix="{\"stop\":true,\"stopRequest\":";
+   if(line==null||line.Length<=prefix.Length+1||line.Length>prefix.Length+17||
+      !line.StartsWith(prefix,StringComparison.Ordinal)||line[line.Length-1]!='}'||line[prefix.Length]=='0')return false;
+   return long.TryParse(line.Substring(prefix.Length,line.Length-prefix.Length-1),System.Globalization.NumberStyles.None,
+     System.Globalization.CultureInfo.InvariantCulture,out number)&&number>0&&number<=9007199254740991L;
+ }
  [STAThread] static void Main(string[] args){
+   if(args.Length==1&&args[0]=="--voice-decoder"){
+     Environment.ExitCode=Offline.DecoderMain();
+     return;
+   }
    SpeechAssets.ConfigureTemp();
    SetProcessDPIAware();
    if(args.Length==2&&args[0]=="--selection-sample"){SelectionSample(args[1]);return;}
@@ -204,11 +264,13 @@ partial class Dive {
    }
    if(args.Contains("--fixture")){Fixture();return;}
    if(args.Contains("--test")){SelfTest();return;}
+   appHost=new AppHost{worker=true,find=InstalledApplications.Find,activate=InstalledApplications.Activate};
    bar.SourceInitialized+=delegate{Init();};
    if(args.Contains("--sidebar-host"))sidebarUntil=DateTime.UtcNow.AddSeconds(50);
    if(DateTime.UtcNow<sidebarUntil)Record("SIDEBAR BEGIN "+System.Diagnostics.Process.GetCurrentProcess().Id);
    bar.IsVisibleChanged+=delegate{
      if(!bar.IsVisible){
+       ReportNativeBusy(false);
        previousTip=null;
        LocalSpeech.ReleaseOnHide();
      }
@@ -217,14 +279,15 @@ partial class Dive {
        Box rect;bool ok=GetWindowRect(handle,out rect);
        Record("SIDEBAR visible="+bar.IsVisible+" native="+IsWindowVisible(handle)+" size="+(ok?(rect.right-rect.left)+"x"+(rect.bottom-rect.top):"unknown"));
      }));
-     if(bar.IsLoaded)Say(new{visible=bar.IsVisible});
+     if(bar.IsLoaded)ReportVisibility();
    };
    // Keep the hotkey registered without showing a temporary taskbar window.
    app.MainWindow=bar;
    new WindowInteropHelper(bar).EnsureHandle();
    if(!args.Contains("--tray"))Show();
-   Say(new{visible=bar.IsVisible});
-   Task.Run(()=>{string line;while((line=Console.ReadLine())!=null){var copy=line;bar.Dispatcher.BeginInvoke(new Action(()=>Receive(copy)));}bar.Dispatcher.BeginInvoke(new Action(()=>bar.Close()));});
+   var channel=hostChannel=new HostChannel(bar.Dispatcher,Console.Out,CloseDisconnectedHost);
+   Say(new{visible=bar.IsVisible,barProtocol=1,stopProtocol=1});
+   Task.Run(()=>channel.Read(Console.OpenStandardInput()));
    if(args.Contains("--verify-scroll"))bar.Dispatcher.BeginInvoke(new Action(ScrollCheck));
    if(args.Contains("--verify-marks"))bar.Dispatcher.BeginInvoke(new Action(MarkCheck));
    if(args.Contains("--verify-drag"))bar.Dispatcher.BeginInvoke(new Action(DragCheck));

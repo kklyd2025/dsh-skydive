@@ -9,11 +9,19 @@ using System.Collections.Generic;
 partial class Dive {
  sealed class MarkGroup{
    public string label,role;
-   public int chosen;
+   public volatile int chosen;
    public int[][] ids;
-   public Rect[] frames;
+   public Rect[] frames,initialFrames;
    public string[] names,kinds;
    public Rect area;
+ }
+ static bool DistinctMarkIds(int[][] ids){
+   if(ids==null||ids.Length==0||ids.Length>9)return false;
+   for(int i=0;i<ids.Length;i++){
+     if(ids[i]==null||ids[i].Length==0)return false;
+     for(int j=0;j<i;j++)if(ids[j].SequenceEqual(ids[i]))return false;
+   }
+   return true;
  }
  // Direction is relative to the last confirmed choice in this exact group.
  static int Neighbour(string command){
@@ -23,13 +31,26 @@ partial class Dive {
  static int MarkIndex(Reference saved,string command){
    int n=Ordinal(command);
    if(n!=0)return n;
+   int fromEnd=ReverseMark(command);
+   if(fromEnd!=0){
+     var g=saved==null?null:saved.group;
+     return g==null||g.ids==null||fromEnd>g.ids.Length?10:g.ids.Length-fromEnd+1;
+   }
    int direction=Neighbour(command);
    if(saved==null||saved.group==null)return direction==0?0:10;
    int previous=saved.group.chosen;
+   if(previous<0||saved.group.ids==null||previous>saved.group.ids.Length)return 10;
    if(SwitchGoal(command).HasValue)return previous;
    if(previous==0)return 0;
    int index=previous+direction;
    return index>0?index:10;
+ }
+ // Reverse numbering is meaningful only for the displayed mark group.
+ // Do not change Ordinal, also used by window and file selections.
+ static int ReverseMark(string command){
+   if(String.IsNullOrEmpty(command)||command.IndexOfAny(windowQuotes)>=0)return 0;
+   var match=Regex.Match(Normal(command),@"^(?:请)?(?:帮我)?(?:再)?(?:点一下|点击|点|打开|选中|选择|选|切到|切换到|改点|改选|换成|换到)?(?:倒数第|从后往前数第)([一二两三四五六七八九十百零0-9]+)(?:个|项|处)$");
+   return match.Success?Ordinal("第"+match.Groups[1].Value):0;
  }
  static int Ordinal(string command){
    var m=Regex.Match(Normal(command),@"^(?:请)?(?:帮我)?(?:点一下|点击|点|打开|选中|选择|选|切到|切换到|改点|改选|换成|换到)?(?:第([一二两三四五六七八九十百零0-9]+)(?:个|项|处)?|([0-9]+)号|最后一个)$");
@@ -79,14 +100,21 @@ partial class Dive {
      End("控件位置或名称无法区分，请缩小范围");return true;
    }
    g.ids=options.Select(x=>x.element.GetRuntimeId()).ToArray();
-   if(g.ids.Any(ids=>ids==null||ids.Length==0)){End("无法核对控件身份");return true;}
+   if(!DistinctMarkIds(g.ids)){End("无法区分控件身份，请缩小范围");return true;}
    g.frames=options.Select(x=>x.rect).ToArray();
    g.names=options.Select(x=>x.name).ToArray();g.kinds=options.Select(x=>x.kind).ToArray();
-   End("已标出 "+options.Length+" 处 · 说“点第一个”或输入编号加“号”");
-   if(!pinned&&GetForegroundWindow()!=target)SetForegroundWindow(target);
+   bool follow=MarkThenReference();
+   if(!follow){
+     End("已标出 "+options.Length+" 处 · 说“点第一个”或输入编号加“号”");
+     if(!pinned&&GetForegroundWindow()!=target)SetForegroundWindow(target);
+   }
    if(Bounds(target)!=g.area)throw new Exception("窗口已移动，请重新标出");
    ShowNumbers(g);
    indicated=new Reference{handle=target,process=pid,group=g,expires=DateTime.UtcNow.AddSeconds(90)};
+   if(follow){
+     if(windowTrail!=null)windowTrail.SaveMark();
+     FinishLeg("已标出 "+options.Length+" 处");
+   }
    return true;
  }
  // WPF expands a selected header upward. Refresh the snapshot only after
@@ -94,16 +122,52 @@ partial class Dive {
  // A selected WPF header may expand symmetrically at the sides and on top.
  // Keep the baseline and horizontal center fixed. Never accept a translated tab.
  static bool TabHighlight(Rect was,Rect now,Rect area){
-   return !now.IsEmpty&&area.Contains(now)&&now.Bottom==was.Bottom&&
+   return !was.IsEmpty&&!now.IsEmpty&&now.Width>0&&now.Height>0&&area.Contains(now)&&now.Bottom==was.Bottom&&
      Math.Abs(now.Top-was.Top)<=4&&Math.Abs(now.Left-was.Left)<=2&&
      now.Left+now.Right==was.Left+was.Right;
  }
+ // A selected tab changes its own geometry. Validate the old preview first,
+ // then publish the readback and relative choice together on the UI thread.
+ static bool PublishReference(string command,Func<bool> approved,Rect[] frames,Func<bool> current){
+   var saved=indicated;
+   int revision=SpeechMarkId;
+   if(saved==null||approved==null||!current()||!approved()||!current()||
+     revision!=SpeechMarkId||saved!=indicated||command!=CurrentTask()||!CurrentVoiceMark(saved,target,pid))return false;
+   var group=saved.group;
+   int index=MarkIndex(saved,command);
+   if(MarkRuntime(saved,index)==null)return false;
+   if(group==null){
+     if(frames!=null){
+       var first=saved.initialFrame??saved.frame;
+       if(view==null||frames.Length!=1||saved.kind!="TabItem"||!TabHighlight(first,frames[0],view.area))return false;
+       saved.initialFrame=first;saved.frame=frames[0];
+       saved.PublishChoice();
+       if(windowTrail!=null)windowTrail.Published(saved);
+     }
+     return true;
+   }
+   if(index<0)index=group.ids.Length;
+   if(frames!=null){
+     var first=group.initialFrames??group.frames;
+     if(first==null||frames.Length!=group.ids.Length||first.Length!=frames.Length||
+        group.kinds==null||group.kinds.Length!=frames.Length||group.kinds[index-1]!="TabItem"||
+        frames.Distinct().Count()!=frames.Length)return false;
+     for(int i=0;i<frames.Length;i++)
+       if(first[i]!=frames[i]&&(group.kinds[i]!="TabItem"||!TabHighlight(first[i],frames[i],group.area)))return false;
+     if(group.initialFrames==null)group.initialFrames=first.ToArray();
+     group.frames=frames.ToArray();
+   }
+   group.chosen=index;
+   saved.PublishChoice();
+   if(windowTrail!=null)windowTrail.Published(saved);
+   return true;
+ }
  static Rect? SingleTabFrame(Reference saved,Item clicked,Rect area){
    try{
-     if(saved.kind!="TabItem"||saved.group!=null||saved.expires<=DateTime.UtcNow||
+     if(saved.kind!="TabItem"||saved.group!=null||!saved.Active()||!OriginalLabel(saved,clicked)||
         saved.frame!=clicked.rect||saved.name!=clicked.name||!saved.runtime.SequenceEqual(clicked.element.GetRuntimeId())||
         Bounds(saved.handle)!=area)return null;
-     var tab=Scan(saved.handle,saved.process).SingleOrDefault(x=>x.kind=="TabItem"&&x.name==saved.name&&
+     var tab=Scan(saved.handle,saved.process).SingleOrDefault(x=>x.kind=="TabItem"&&x.name==saved.name&&OriginalLabel(saved,x)&&
        x.element!=null&&saved.runtime.SequenceEqual(x.element.GetRuntimeId()));
      if(tab==null||!Selected(tab)||!TabHighlight(saved.frame,tab.rect,area)||Bounds(saved.handle)!=area)return null;
      return tab.rect;
@@ -112,7 +176,7 @@ partial class Dive {
  static Rect[] TabFrames(Reference saved,Item clicked){
    try{
      var g=saved.group;
-     if(g==null||Bounds(saved.handle)!=g.area)return null;
+     if(g==null||!saved.Active()||Bounds(saved.handle)!=g.area)return null;
      var options=Candidates(Scan(saved.handle,saved.process),g);
      if(options.Length!=g.ids.Length||!Selected(clicked))return null;
      for(int i=0;i<options.Length;i++){
@@ -120,12 +184,13 @@ partial class Dive {
        if(x.kind!=g.kinds[i]||x.name!=g.names[i]||!g.ids[i].SequenceEqual(x.element.GetRuntimeId()))return null;
        if(now!=was&&(x.kind!="TabItem"||!TabHighlight(was,now,g.area)))return null;
      }
+     if(!saved.Active()||Bounds(saved.handle)!=g.area)return null;
      return options.Select(x=>x.rect).ToArray();
    }catch(Exception){return null;}
  }
  static Item MatchOrdinal(Reference saved,IEnumerable<Item> items,int number){
    var g=saved.group;
-   if(g==null||number< -1||number==0||saved.expires<=DateTime.UtcNow||saved.handle!=target||saved.process!=pid||Bounds(saved.handle)!=g.area)return null;
+   if(g==null||number< -1||number==0||!CurrentVoiceMark(saved,target,pid)||Bounds(saved.handle)!=g.area)return null;
    var options=Candidates(items,g);
    if(options.Length!=g.ids.Length||number>options.Length)return null;
    for(int i=0;i<options.Length;i++){

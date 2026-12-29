@@ -65,12 +65,12 @@ partial class Dive {
      await preview();
      var writer=selection.writer;
      if(await Task.Run(()=>writer.Current.Value)!="旧内容")throw new Exception("premature write");
-     Confirm();await Task.Delay(95);Stop();await Task.Delay(850);
+     Confirm(true);await Task.Delay(95);Stop();await Task.Delay(850);
      if(await Task.Run(()=>writer.Current.Value)!="旧内容")throw new Exception("cancel failed");
      Record("selection cancel verified");
      await preview();
      await Task.Run(()=>writer.SetValue("已修改"));
-     Confirm();for(int j=0;j<80&&busy;j++)await Task.Delay(100);
+     Confirm(true);for(int j=0;j<80&&busy;j++)await Task.Delay(100);
      if(await Task.Run(()=>writer.Current.Value)!="已修改"||!status.Text.Contains("已变化"))throw new Exception("mutation guard "+status.Text.Split('\n')[0]);
      Record("selection mutation blocked");
      await preview();
@@ -81,7 +81,7 @@ partial class Dive {
        pattern.DocumentRange.Select();
        return range;
      });
-     Confirm();for(int j=0;j<80&&busy;j++)await Task.Delay(100);
+     Confirm(true);for(int j=0;j<80&&busy;j++)await Task.Delay(100);
      if(await Task.Run(()=>writer.Current.Value)!="已修改"||!status.Text.Contains("已变化"))throw new Exception("source guard "+status.Text.Split('\n')[0]);
      Record("selection source changed blocked");
      await Task.Run(()=>saved.Select());
@@ -89,7 +89,7 @@ partial class Dive {
      POINT start,end;
      if(!GetCursorPos(out start))throw new Exception("no cursor");
      uint clip=GetClipboardSequenceNumber();
-     Confirm();for(int j=0;j<90&&busy;j++)await Task.Delay(100);
+     Confirm(true);for(int j=0;j<90&&busy;j++)await Task.Delay(100);
      if(!GetCursorPos(out end)||await Task.Run(()=>writer.Current.Value)!="星河"+code||!status.Text.StartsWith("已填写并核对"))
        throw new Exception("readback failed "+status.Text.Split('\n')[0]);
      Record("selection verified mouse="+(start.x==end.x&&start.y==end.y)+" clipboard="+(clip==GetClipboardSequenceNumber()));
@@ -122,7 +122,7 @@ partial class Dive {
        input.Text=text;Submit();await WaitBatch(0);
        var other=GetForegroundWindow()==w.handle?selection.to.handle:w.handle;
        var otherField=other==w.handle?editor:selection.field.element;
-       Confirm();await Task.Delay(120);
+       Confirm(true);await Task.Delay(120);
        await Task.Run(()=>otherField.SetFocus());
        for(int i=0;i<12&&GetForegroundWindow()!=other;i++)await Task.Delay(20);
        if(GetForegroundWindow()!=other){Stop();throw new Exception("sample could not acquire foreground");}
@@ -137,7 +137,7 @@ partial class Dive {
        using(var signal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,"SkydiveWrite白纸"+code)){
          await Task.Run(()=>one.SetValue("慢速"));
          input.Text=text;Submit();await WaitBatch(0);var slow=selection;
-         Confirm();
+         Confirm(true);
          if(!await Task.Run(()=>signal.WaitOne(9500)))throw new Exception("missing editor event");
          if(!busy||selection!=slow||!slow.dispatched)throw new Exception("missed slow write");
          Pause();Confirm();
@@ -145,7 +145,7 @@ partial class Dive {
          for(int i=0;i<120&&busy&&selection==slow;i++)await Task.Delay(80);
          if(!paused||!busy||batch==null||batch.next!=1||pending!=null||!Shown("controls")||
             await Task.Run(()=>two.Current.Value)!="旧内容")throw new Exception("pause advanced to next write");
-         Confirm();await WaitBatch(1);
+         Confirm(true);await WaitBatch(1);
          if(await Task.Run(()=>one.Current.Value)!="慢速星河"+code||await Task.Run(()=>two.Current.Value)!="旧内容")
            throw new Exception("replayed interrupted write");
          Stop();
@@ -154,11 +154,11 @@ partial class Dive {
        }
        input.Text=text;Submit();await WaitBatch(0);
        if(batch.plans.Count!=2||batch.plans[1].to.handle!=w.handle)throw new Exception("unexpected window");
-       Confirm();await WaitBatch(1);
+       Confirm(true);await WaitBatch(1);
        if(await Task.Run(()=>one.Current.Value)!="保留星河"+code)throw new Exception("first append");
        Pause();Confirm();await WaitBatch(1);
        if(await Task.Run(()=>one.Current.Value)!="保留星河"+code)throw new Exception("replayed first append");
-       Confirm();await Task.Delay(100);Stop();await Task.Delay(760);
+       Confirm(true);await Task.Delay(100);Stop();await Task.Delay(760);
        if(await Task.Run(()=>two.Current.Value)!="旧内容"||busy||batch!=null||!status.Text.Contains("已核对 1 / 2"))throw new Exception("second cancel");
        Record("batch resume and cancel verified");
        await Task.Run(()=>one.SetValue("首项"));
@@ -170,20 +170,20 @@ partial class Dive {
        if(GetForegroundWindow()!=w.handle)SetForegroundWindow(w.handle);
        await Task.Delay(90);
        if(GetForegroundWindow()!=w.handle)throw new Exception("missing initial foreground");
-       Confirm();await WaitBatch(1);
+       Confirm(true);await WaitBatch(1);
        if(GetForegroundWindow()!=w.handle||await Task.Run(()=>two.Current.Value)!="手动保留")
          throw new Exception("background append lost focus");
        Record("batch original foreground verified");
-       Confirm();for(int i=0;i<110&&busy;i++)await Task.Delay(80);
+       Confirm(true);for(int i=0;i<110&&busy;i++)await Task.Delay(80);
        if(busy||!status.Text.Contains("已变化")||!status.Text.Contains("已核对 1 / 2")||
           await Task.Run(()=>two.Current.Value)!="手动保留"||await Task.Run(()=>one.Current.Value)!="首项星河"+code)
          throw new Exception("batch later mutation");
        Record("batch later mutation blocked");
        await Task.Run(()=>{one.SetValue("首项");two.SetValue("旧内容");});
        input.Text=text+"然后切换到"+id+"然后打开设置";Submit();await WaitBatch(0);
-       Confirm();await WaitBatch(1);
+       Confirm(true);await WaitBatch(1);
        if(!status.Text.Contains("另起一行")||!status.Text.Contains("切换到"))throw new Exception("incomplete preview");
-       Confirm();
+       Confirm(true);
        for(int i=0;i<250&&busy;i++)await Task.Delay(80);
        var page=await Task.Run(()=>Scan(w.handle,third.Id));
        if(busy||target!=w.handle||!page.Any(x=>x.name=="设置进入次数 1")||await Task.Run(()=>two.Current.Value)!="旧内容"+Environment.NewLine+"星河"+code||

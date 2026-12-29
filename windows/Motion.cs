@@ -18,6 +18,14 @@ partial class Dive {
  static Border pill,detail;
  static Grid strip;
  static double requestedWidth=240;
+ static int? micMovedAt;
+ static bool MicClickAllowed(bool listening,int? moved,int now){
+   return listening||!moved.HasValue||unchecked((uint)(now-moved.Value))>=350;
+ }
+ static void MicClick(){
+   if(!MicClickAllowed(listener!=null,micMovedAt,Environment.TickCount))return;
+   Voice();
+ }
  static double DraftWidth(){
    if(input.Text.Length==0)return 240;
    if(input.Text.Length>160)return 392;
@@ -26,7 +34,14 @@ partial class Dive {
      input.FlowDirection,font,input.FontSize,Brushes.Black,VisualTreeHelper.GetDpi(input).PixelsPerDip);
    return Math.Min(392,Math.Max(240,Math.Ceiling(text.WidthIncludingTrailingWhitespace)+96));
  }
- static volatile float voiceLevel;
+ // Each listener writes only its own meter, even if an old capture
+ // callback resumes after the next listener has started.
+ sealed class VoiceMeter {
+   internal volatile float level;
+   internal void Publish(float value){level=value;}
+ }
+ static volatile VoiceMeter voiceMeter=new VoiceMeter();
+ static float voiceLevel{get{return voiceMeter.level;}set{voiceMeter.level=value;}}
  static void Caption(string text){
    var box=(Border)bar.FindName("live");
    if(!Shown("live")){
@@ -44,10 +59,13 @@ partial class Dive {
    for(int i=0;i<11;i++)meter.Children.Add(new Border{Width=2,Height=3,Margin=new Thickness(1,0,1,0),CornerRadius=new CornerRadius(1),Background=new SolidColorBrush(Color.FromRgb(49,67,95)),VerticalAlignment=VerticalAlignment.Center});
    var clock=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(55)};
    var levels=new double[6];
+   var previous=voiceMeter;
    clock.Tick+=delegate{
      if(!meter.IsVisible)return;
+     var source=voiceMeter;
+     if(source!=previous){Array.Clear(levels,0,levels.Length);previous=source;}
      for(int k=5;k>0;k--)levels[k]=levels[k-1];
-     levels[0]=Math.Min(1,voiceLevel);
+     levels[0]=Math.Min(1,source.level);
      for(int i=0;i<11;i++){
        var item=(Border)meter.Children[i];var k=Math.Abs(i-5);
        item.BeginAnimation(FrameworkElement.HeightProperty,Ease(item.ActualHeight,3+levels[k]*(18-k*2),85));
@@ -90,40 +108,93 @@ partial class Dive {
  static void ResizePill(double width){
    if(pill==null||requestedWidth==width)return;
    requestedWidth=width;
+   micMovedAt=Environment.TickCount;
+   // Settle the send target in the same layout pass as the draft. An
+   // animated expansion can put the mic under a just-pressed send icon.
+   if(input.Text.Length!=0){
+     pill.BeginAnimation(FrameworkElement.WidthProperty,null);
+     pill.Width=width;
+     return;
+   }
    pill.BeginAnimation(FrameworkElement.WidthProperty,Ease(pill.Width,width,180));
  }
- static void Appear(){
+ static void Appear(bool takeFocus=true){
    if(strip==null)return;
    strip.RenderTransform.BeginAnimation(TranslateTransform.YProperty,Ease(-9,0,240));
    strip.BeginAnimation(UIElement.OpacityProperty,Ease(0,1,170));
-   ResizePill(DraftWidth());input.Focus();SyncDisplay();
+   ResizePill(DraftWidth());if(takeFocus)input.Focus();SyncDisplay();
  }
  static bool Shown(string n){return ((FrameworkElement)bar.FindName(n)).Visibility==Visibility.Visible;}
- static bool CanStopSpeech(){return listener!=null&&(latestPartial.Length!=0||speechActing||queuedFinal!=null);}
+ // Activity can precede the first transcript by seconds on cold start.
+ // Offer cancellation only. An onset is never text or consent to act.
+ sealed class SpeechLead {
+   internal int generation,request,choices,posted;
+   internal Offline.SpeechPulse pulse;
+   internal long order;
+   internal Func<int> ticks;
+   internal bool Current(Offline engine){
+     return engine!=null&&engine.SameCapture(generation)&&request==requestGeneration&&choices==ChoiceRevision&&
+       (pulse==null?unchecked((uint)(ticks()-posted))<3200:pulse.Recent());
+   }
+ }
+ static SpeechLead speechLead;
+ static bool CanStopSpeech(){
+   if(speechLead!=null&&!speechLead.Current(listener))speechLead=null;
+   return listener!=null&&(speechLead!=null||provisionalCaption||latestPartial.Length!=0||speechActing||queuedFinal!=null||heardReview!=null);
+ }
  static void SyncDisplay(){
    if(pill==null||!bar.IsVisible||dismissing)return;
    UpdateBarContent();
  }
+ static void ExpireFileUndo(){
+   // Submit clears unrelated offers and advances the generation before input.Clear redraws the bar.
+   if(fileUndo!=null&&!fileUndo.Current(false)&&!(FileOrder.Undo(task)&&fileUndo.Current(true)))fileUndo=null;
+ }
  static void UpdateBarContent(){
-   if(windowNumbers!=null&&DateTime.UtcNow>=windowNumbers.until)
+   if(heardReview!=null&&!heardReview.Current())ForgetHeard();
+   if(foundFiles!=null&&!foundFiles.Current())foundFiles=null;
+   ExpireFileUndo();
+   if(fileOrder!=null&&fileOrder.Expired())End("文件整理已超时或来源已变化，未操作");
+   if(transfer!=null&&(paused||pending==transfer.preview)&&!transfer.Current(Environment.TickCount))
+     End("文件投放已超时或输入、来源已改变，请重新指定");
+   if(reviewingSearch!=null&&reviewingSearch.Expired(Environment.TickCount))
+     End("搜索确认已超时，未发送搜索词");
+   if(waitingLaunch!=null&&waitingLaunch.Expired())
+     End("窗口核对已超时，未继续操作");
+   if(waitingFocus!=null&&focusWait!=null&&focusWait.Expired(Environment.TickCount))
+     End("等待切换窗口已超时，未继续操作");
+   if(reviewingApp!=null&&reviewingApp.Expired())
+     End("打开应用的确认已超时，未启动");
+   if(pageChange!=null&&pageChange.Expired())
+     End("页面核对已超时，未继续操作");
+   if(refreshReview!=null&&refreshReview.Expired())
+     End("重新查看已超时，未发送新页面");
+   if(windowNumbers!=null&&!windowNumbers.Current)
      End("等待已超时，请重新指定窗口");
    bool edit=input.Text.Length>0;
    bool options=Shown("options");
    bool confirm=Shown("controls");
    if(busy||options||confirm||edit||listener!=null||windowNumbers!=null)CloseGuide(false);
 
-   if(edit&&Shown("live"))Panel("live",false);
-   if(!edit&&!busy&&!options&&!confirm&&!resultVisible&&listener!=null&&!Shown("live"))Caption("正在听…");
+   // An ambiguous mute must remain visible next to the editable draft, even
+   // if the task just ended or the user deletes the last draft character.
+   bool warnMute=!busy&&listener!=null&&status.Text.StartsWith(muteWarning,StringComparison.Ordinal);
+   if((edit||warnMute&&latestPartial.Length==0)&&Shown("live"))Panel("live",false);
+   if(!warnMute&&!edit&&!busy&&!options&&!confirm&&!resultVisible&&listener!=null&&!Shown("live"))Caption(VoiceCaption);
    bool listen=Shown("live");
    bool active=busy&&!confirm&&!options&&!listen&&windowNumbers==null;
    bool stoppable=busy||CanStopSpeech();
    input.CaretBrush=stoppable&&!edit?Brushes.Transparent:Brushes.Black;
-   bool show=options||confirm||windowNumbers!=null||(!listen&&!busy&&resultVisible&&!edit);
+   bool show=options||confirm||windowNumbers!=null||warnMute||(!listen&&!busy&&resultVisible&&(!edit||draftingVoice||NeedsResultCheck()));
    if(edit&&paused&&busy&&!options&&windowNumbers==null)show=false;
    send.Margin=new Thickness(0,0,edit&&stoppable?5:0,0);
-   Panel("stop",stoppable);Panel("mic",!stoppable);Panel("send",edit&&(!busy||paused));
+   // Stop cancels the task. Closing an open mic must remain a separate
+   // choice even during a preview, a confirmation or a running task.
+   bool showSend=edit&&(!busy||paused);
+   if(showSend!=Shown("send")||stoppable!=Shown("stop"))micMovedAt=Environment.TickCount;
+   Panel("stop",stoppable);Panel("mic",!stoppable||listener!=null);Panel("send",showSend);
    Panel("header",options);
-   Panel("status",!options&&(!listen||confirm));
+   Panel("status",!options&&(!listen||confirm||warnMute));
    if(active!=Shown("activity")){
      Panel("activity",active);
      if(active){
@@ -153,6 +224,13 @@ partial class Dive {
    Mute();resultVisible=false;Panel("options",true);SyncDisplay();
  }
  static void Motion(){
+   // A display can disappear and return between rendering ticks, with
+   // the same pixel coordinates and even the same monitor handle.
+   var cursorOwner=System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(bar).Handle);
+   if(cursorOwner!=null)cursorOwner.AddHook((IntPtr h,int message,IntPtr wp,IntPtr lp,ref bool handled)=>{
+     if(message==0x007e)InvalidateCursorLayout(); // WM_DISPLAYCHANGE
+     return IntPtr.Zero;
+   });
    Meter();
    pill=(Border)bar.FindName("pill");strip=(Grid)bar.FindName("strip");detail=(Border)bar.FindName("detail");
    var icon=(Grid)bar.FindName("bloom");
@@ -213,7 +291,10 @@ partial class Dive {
    var watch=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(75)};
    watch.Tick+=delegate{
      if(!bar.IsVisible)return;
-     if(!busy&&!pinned&&!followingSpeech)RememberApp();
+     if((!busy||waitingLaunch!=null)&&!pinned&&!followingSpeech)RememberApp();
+     if(WatchingAnswer)WatchAnswer();
+     WatchWriteTail();
+     if(draft!=null)draft.WatchPreview();
      SyncDisplay();
    };WhileVisible(watch);
  }

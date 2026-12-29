@@ -18,7 +18,8 @@ partial class Dive {
  sealed class Tile {
    public Shared window;
    public Rect before,goal;
-   public Placement initial;
+   public Placement initial,expected;
+   public Rect work;
    public string side;
    public bool undo;
  }
@@ -57,7 +58,7 @@ partial class Dive {
    }
    if((GetWindowLong(w.handle,-16)&0x40000)==0&&goal.Size!=r.Size)
      throw new Exception("「"+w.name+"」不支持调整大小");
-   return new Tile{window=w,before=r,goal=goal,initial=placement,side=side};
+   return new Tile{window=CopyWindow(w),before=r,goal=goal,initial=placement,expected=placement,work=WorkArea(w),side=side};
  }
  static bool LayoutRequest(string text){
    var cmd=Normal(text);
@@ -86,13 +87,24 @@ partial class Dive {
      }else throw new Exception("请说“把画板和笔记左右并排”或“把当前窗口移到屏幕右边”");
    }
    foreach(var t in layout)CheckTile(t);
+   PreviewLayout();
+ }
+ static void PreviewLayout(){
    pending=new Reply{action="layout"};
    status.Text=String.Join("\n",layout.Select(t=>"「"+t.window.name+"」 → "+t.side+"   "+t.goal.Width+" × "+t.goal.Height));
    Btn("approve").Content=layout[0].undo?"确认恢复":"确认排列";Panel("controls",true);
+   var plan=layout;var review=BindControlApproval(pending,status.Text);var button=Btn("approve").Content;
+   var scope=new PageRead();
+   pending.validControl=()=>layout==plan&&review()&&scope.Valid()&&Shown("controls")&&
+     Object.Equals(Btn("approve").Content,button);
+ }
+ static bool SamePlacement(Placement a,Placement b){
+   return a.show==b.show&&a.normal.Equals(b.normal);
  }
  static void CheckTile(Tile t){
-   Snapshot(t.window);
-   if(Bounds(t.window.handle)!=t.before)throw new Exception("窗口已移动，已停止排列");
+   var current=Snapshot(t.window);
+   if(Bounds(t.window.handle)!=t.before||!SamePlacement(current,t.expected)||WorkArea(t.window)!=t.work)
+     throw new Exception("窗口已移动、显示状态或工作区已改变，已停止排列");
  }
  static void ApplyTile(Tile t){
    var h=t.window.handle;
@@ -126,39 +138,77 @@ partial class Dive {
      Left=a.Left,Top=a.Top,Width=a.Width,Height=a.Height};
    outlines.Add(ghost);PassThrough(ghost);ghost.Show();
    ghost.BeginAnimation(Window.LeftProperty,Ease(a.Left,b.Left,265));
-   ghost.BeginAnimation(Window.TopProperty,Ease(a.Top,b.Top,235));
+   ghost.BeginAnimation(Window.TopProperty,Ease(a.Top,b.Top,265));
    ghost.BeginAnimation(Window.WidthProperty,Ease(a.Width,b.Width,265));
-   ghost.BeginAnimation(Window.HeightProperty,Ease(a.Height,b.Height,235));
+   ghost.BeginAnimation(Window.HeightProperty,Ease(a.Height,b.Height,265));
    ghost.BeginAnimation(UIElement.OpacityProperty,Ease(0,1,110));
  }
+ static POINT TileAnchor(Rect bounds){
+   return new POINT{x=DragPixel(bounds.Left,bounds.Width,400),
+     y=DragPixel(bounds.Top,Math.Min(13,bounds.Height),1000)};
+ }
  static async Task Arrange(Tile[] plan,int token){
-   if(!confirmingWrite||plan==null)throw new Exception("请先确认窗口布局");
+   if(!confirmingWrite||plan==null||plan.Length==0)throw new Exception("请先确认窗口布局");
    var stamp=baseline;
+   var scope=new PageRead();
+   CursorTravel landing=null;
+   Func<bool> valid=()=>scope.Valid()&&layout==plan&&confirmingWrite&&LastInput()==stamp&&!MousePressed()&&CanCommit(token);
    foreach(var t in plan){
-     Fly(new Rect(t.before.Left+t.before.Width*.4,t.before.Top+12,1,1));
-     await Task.Delay(280);if(seq!=token)return;
-     PulseCursor();await Task.Delay(90);if(seq!=token)return;
+     if(!valid())throw new OperationCanceledException();
+     CheckTile(t);
+     var from=TileAnchor(t.before);var to=TileAnchor(t.goal);
+     Fly(new Rect(from.x,from.y,0,0),flight:ActionFlight);
+     var pickup=travel;
+     await pickup.WaitForArrival();
+     if(!valid())throw new OperationCanceledException();
+     RequireArrival(pickup,from);
+     if(AnimateBar){PulseCursor();await Task.Delay(90);}
+     if(!valid())throw new OperationCanceledException();
+     RequireArrival(pickup,from);
      TraceTile(t);
-     Fly(new Rect(t.goal.Left+t.goal.Width*.4,t.goal.Top+12,1,1));
-     await Task.Delay(290);if(seq!=token)return;
+     int flight=Fly(new Rect(to.x,to.y,0,0),flight:ActionFlight);
+     landing=travel;
+     if(AnimateBar&&flight<265)await Task.Delay(265);
+     await landing.WaitForArrival();
+     if(!valid())throw new OperationCanceledException();
+     RequireArrival(landing,to);
    }
    ClearOutlines();
    foreach(var t in plan)CheckTile(t);
-   if(LastInput()!=stamp||MousePressed())throw new OperationCanceledException();
-   var rollback=new System.Collections.Generic.List<Tile>();
-   try{
-     foreach(var t in plan){
-       CheckTile(t);
-       if(seq!=token||LastInput()!=stamp||MousePressed())throw new OperationCanceledException();
-       ApplyTile(t);
-       var actual=Bounds(t.window.handle);
-       rollback.Add(new Tile{window=t.window,before=actual,goal=t.before,initial=t.initial,undo=true,side="原位"});
-       if(actual!=t.goal)throw new Exception("应用限制了窗口尺寸，请核对布局");
-     }
-   }finally{
-     if(!plan[0].undo&&rollback.Count>0)undoLayout=rollback.ToArray();
-   }
-   if(plan[0].undo)undoLayout=null;
+   if(!valid())throw new OperationCanceledException();
+   var finalPoint=TileAnchor(plan[plan.Length-1].goal);
+   CommitTiles(plan,valid,t=>{CheckTile(t);RequireArrival(landing,finalPoint);},ApplyTile,
+     t=>Snapshot(t.window),t=>Bounds(t.window.handle),t=>WorkArea(t.window));
    End(plan[0].undo?"已恢复窗口位置":"已排列并核对窗口，可说“恢复窗口布局”");
+ }
+ // Record each verified move before another window can reject its resize or the user stops.
+ static void CommitTiles(Tile[] plan,Func<bool> valid,Action<Tile> check,Action<Tile> apply,
+                         Func<Tile,Placement> snapshot,Func<Tile,Rect> bounds,Func<Tile,Rect> area){
+   bool restoring=plan[0].undo;
+   if(restoring&&undoLayout!=plan)throw new OperationCanceledException();
+   var rollback=new System.Collections.Generic.List<Tile>();
+   for(int i=0;i<plan.Length;i++){
+     var t=plan[i];
+     if(!valid())throw new OperationCanceledException();
+     check(t);
+     if(!valid())throw new OperationCanceledException();
+     apply(t);
+     var actual=bounds(t);
+     var work=area(t);
+     var state=snapshot(t);
+     bool done=actual==t.goal&&(!restoring||SamePlacement(state,t.initial));
+     var retry=new Tile{window=CopyWindow(t.window),before=actual,expected=state,work=work,
+       goal=restoring?t.goal:t.before,initial=t.initial,undo=true,side="原位"};
+     if(restoring){
+       var left=plan.Skip(i+1);
+       if(!done)left=new[]{retry}.Concat(left);
+       undoLayout=done&&i+1==plan.Length?null:left.ToArray();
+     }else if(actual!=t.before||!SamePlacement(state,t.initial)){
+       rollback.Add(retry);
+       undoLayout=rollback.ToArray();
+     }
+     if(!done)throw new Exception("应用限制了窗口尺寸或状态，请核对布局"+(restoring||rollback.Count>0?"，可重新确认恢复窗口布局":""));
+     if(!valid())throw new OperationCanceledException();
+   }
  }
 }

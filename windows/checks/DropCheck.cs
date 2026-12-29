@@ -85,35 +85,36 @@ partial class Dive {
          Show();await Task.Delay(400);
          if(batch&&!StageFiles(paths))throw new Exception("cannot stage");
          var command=batch?input.Text+id:"拖放文件 "+paths[0]+" 到 "+id;
-         Action preview=()=>{
+         Func<Task> preview=async ()=>{
            if(ole){
              var at=DragPoint(Bounds(w.handle));var h=WindowFromPoint(at);
              int owner;GetWindowThreadProcessId(h,out owner);Record("hit pid "+owner+" own="+ownPid+" coord="+at.x+","+at.y);
              Record("OLE area "+Bounds(w.handle)+" hit="+h+" root="+GetAncestor(h,2)+" expect="+w.handle+" enabled="+IsWindowEnabled(h)+" visible="+IsWindowVisible(h));
            }
            input.Text=command;Submit();
+           for(int n=0;n<60&&busy&&pending==null;n++)await Task.Delay(40);
            if(transfer==null||transfer.window.process!=p.Id||transfer.files.Length!=paths.Length||
              batch!=(transfer.receiver!=w.handle)||!Shown("controls")||!status.Text.Contains(paths[paths.Length-1]))
                throw new Exception("preview failed "+status.Text);
          };
          if(ole){
-           preview();
+           await preview();
            if(!transfer.ole||!Shown("systemDrag")||Check("systemDrag"))throw new Exception("OLE preview");
-           Confirm();await Task.Delay(700);
+           Confirm(true);await Task.Delay(700);
            if(busy||!ValidWindow(w)||!status.Text.Contains("未授权"))throw new Exception("OLE consent");
            Record("OLE unapproved blocked");
            var showPreview=preview;
-           preview=()=>{
-             showPreview();
+           preview=async ()=>{
+             await showPreview();
              if(!transfer.ole||Check("systemDrag"))throw new Exception("OLE reused consent");
              ((System.Windows.Controls.CheckBox)bar.FindName("systemDrag")).IsChecked=true;
            };
          }
-         preview();Confirm();await Task.Delay(90);Stop();await Task.Delay(600);
+         await preview();Confirm(true);await Task.Delay(90);Stop();await Task.Delay(600);
          if(!ValidWindow(w))throw new Exception("cancel failed");
          Record("cancel verified");
          if(batch){
-           preview();File.AppendAllText(paths[1],"修改");Confirm();await Task.Delay(800);
+           await preview();File.AppendAllText(paths[1],"修改");Confirm(true);await Task.Delay(800);
            if(!ValidWindow(w)||!status.Text.Contains("文件已变化"))throw new Exception("mutation check failed "+status.Text);
            File.WriteAllText(paths[1],id+"1");
            Record("mutation blocked");
@@ -132,7 +133,7 @@ partial class Dive {
            }finally{((System.Windows.Controls.CheckBox)bar.FindName("auto")).IsChecked=previousAuto;}
          }
          POINT a,b;if(!GetCursorPos(out a))throw new Exception("cursor unavailable");
-         preview();Confirm();
+         await preview();Confirm(true);
          for(int i=0;i<65;i++){await Task.Delay(100);p.Refresh();if(p.MainWindowTitle=="OK "+id)break;}
          if(!GetCursorPos(out b)||p.MainWindowTitle!="OK "+id)throw new Exception("no receipt "+status.Text);
          Record((ole?"OLE copy ":batch?"child batch ":"")+"content verified mouse unchanged="+(a.x==b.x&&a.y==b.y));

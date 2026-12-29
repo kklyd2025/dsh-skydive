@@ -117,7 +117,8 @@ partial class Dive {
      Mark(box.rect,new Reply{action="point"});await Task.Delay(400);ClearMarkers();
      Record("pointer rendered");
      if(target!=handle||pid!=process)throw new Exception("target changed");
-     bool filled=await Task.Run(()=>NativeAction(new Reply{action="fill",text="星河 2468"},inputItem,()=>target==handle));
+     var preview=await Task.Run(()=>ReadFill(inputItem,handle,process,Bounds(handle),"星河 2468"));
+     bool filled=await Task.Run(()=>CommitFill(inputItem,preview,"星河 2468",()=>target==handle));
      bool invoked=await Task.Run(()=>NativeAction(new Reply{action="click"},buttonItem,()=>target==handle));
      await Task.Delay(300);
      Record("edit "+(filled&&sample.Dispatcher.Invoke(()=>field.Text=="星河 2468"))+" click "+(invoked&&hits==1));

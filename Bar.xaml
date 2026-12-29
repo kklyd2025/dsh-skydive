@@ -29,7 +29,18 @@
 <Button Name="mic" DockPanel.Dock="Right" Foreground="#36363B" ToolTip="连续语音 · Ctrl + D">
 <Path Data="M 6,1 C 3,1 3,5 3,6 L3,8 A3,3 0 0 0 9,8 L9,4 Q9,1 6,1 M1,8 C1,15 11,15 11,8 M6,13 L6,15 M4,15 L8,15" Width="11" Height="14" Stretch="Uniform" Stroke="#35353A" StrokeThickness="1.1" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
 </Button>
-<Grid><TextBlock Name="hint" Text="Control computer" VerticalAlignment="Center" Foreground="#454549" FontSize="13" Margin="6,0,0,1" IsHitTestVisible="False"/>
+<Grid><TextBlock Name="hint" Text="Control computer" VerticalAlignment="Center" Foreground="#454549" FontSize="13" Margin="6,0,0,1" IsHitTestVisible="False">
+<TextBlock.Style>
+<Style TargetType="TextBlock">
+<Setter Property="Visibility" Value="Collapsed"/>
+<Style.Triggers>
+<DataTrigger Binding="{Binding ElementName=input, Path=Text.Length}" Value="0">
+<Setter Property="Visibility" Value="Visible"/>
+</DataTrigger>
+</Style.Triggers>
+</Style>
+</TextBlock.Style>
+</TextBlock>
 <TextBox Name="input" AutomationProperties.Name="Control computer" Background="Transparent" CaretBrush="#161619" Foreground="#161619" BorderThickness="0" MaxLength="2000" Padding="4,0" VerticalContentAlignment="Center" FontSize="13"/></Grid>
 </DockPanel></Border>
 <Button Name="close" IsHitTestVisible="False" Opacity="0" AutomationProperties.Name="隐藏 Skydive" Content="×" FontSize="17" Background="#EEE1E1E3" Foreground="#232329" Visibility="Visible" Width="30" HorizontalAlignment="Right" Margin="0,0,2,0" ToolTip="收起并停止"/>
@@ -61,6 +72,7 @@
 </DockPanel>
 
 <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="130"><TextBlock Name="status" Text="" Foreground="#242427" TextWrapping="Wrap" Margin="6,7,6,9"/></ScrollViewer>
+<Button Name="editHeard" Content="编辑原句" Visibility="Collapsed" HorizontalAlignment="Right" Foreground="#334975" Margin="0,0,0,8" ToolTip="仅复制到指令框，不执行"/>
 <StackPanel Name="controls" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,8">
 <CheckBox Name="systemDrag" Content="使用系统鼠标" ToolTip="仅本次允许移动系统鼠标，按 Esc 中止" VerticalAlignment="Center" Margin="0,0,15,0" Foreground="#343437" Visibility="Collapsed"/>
 <Button Name="reject" Foreground="#222" Content="取消"/><Button Name="approve" Background="#334975" Content="确认执行"/>
@@ -88,7 +100,8 @@
 <TextBlock Text="自定义指令" Margin="0,5,0,3"/>
 <TextBox Name="custom" MaxLength="1500" Height="50" TextWrapping="Wrap" AcceptsReturn="True" Padding="5"/>
 <CheckBox Name="read" Foreground="#242426" Margin="0,7" Content="朗读回答"/>
-<CheckBox Name="auto" IsChecked="True" Foreground="#242426" Content="自动导航 · 标签、滚动、指定的导航按钮或已点名窗口"/>
+<CheckBox Name="voiceDraft" Foreground="#242426" Margin="0,0,0,7" Content="语音只写草稿 · 核对后手动发送" ToolTip="不用先说“输入”。可随时说停止、暂停或关闭麦克风。"/>
+<CheckBox Name="auto" IsChecked="True" Foreground="#242426" Content="自动导航 · 标签、滚动、导航按钮、指定窗口和默认浏览器"/>
 <Button Name="guideOpen" HorizontalAlignment="Left" Foreground="#334975" Content="重新查看使用引导"/>
 <WrapPanel Margin="0,6,0,0"><Button Name="clear" Foreground="#222" Content="清除标注"/><Button Name="reset" Foreground="#222" Content="新对话"/><Button Name="quit" Foreground="#222" Content="退出"/><Button Name="save" Content="保存设置" Background="#334975"/></WrapPanel>
 </StackPanel>

@@ -74,11 +74,14 @@ partial class Dive {
      }
    }
  }
- static async Task<View> Observe(IntPtr handle,int process,int mode){
+ static async Task<View> Observe(IntPtr handle,int process,int mode,int? ticket=null){
    var v=new View{area=Bounds(handle),controls=Scan(handle,process)};
+   if(ticket.HasValue&&ticket.Value!=seq)throw new OperationCanceledException();
    if(mode==0)return v;
    if(A.FromHandle(handle).Current.ProcessId!=process)throw new Exception("窗口已更换");
+   if(ticket.HasValue&&ticket.Value!=seq)throw new OperationCanceledException();
    using(var bmp=Capture(handle,v.area)){
+     if(ticket.HasValue&&ticket.Value!=seq)throw new OperationCanceledException();
      byte[] png=Encode(bmp);
      if(mode==2)v.image=Convert.ToBase64String(png);
      else await ReadText(v,png);

@@ -1,0 +1,10 @@
+/Skydive.exe binary
+/icon.png binary
+/voice-on-demand -text
+/locale/*.json -text
+/Bar.xaml -text
+/client.js -text
+/index.js -text
+/package.json -text
+/cordis.patch.yml -text
+/README.md -text

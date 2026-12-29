@@ -19,7 +19,6 @@ using A=System.Windows.Automation.AutomationElement;
 partial class Dive {
  [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
  [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr h);
- [DllImport("user32")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
  [DllImport("user32")] static extern bool IsIconic(IntPtr h);
  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32")] static extern IntPtr WindowFromPoint(POINT p);
@@ -34,64 +33,194 @@ partial class Dive {
  static volatile int seq;
  static int pid;
  static string task,last="";
- static bool busy;
+ static volatile bool busy;
  static List<string> steps=new List<string>();
  
  static JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=32000000};
  static Button Btn(string n){return (Button)bar.FindName(n);}
- static void Show(){ResetDismissal();RememberApp();PlaceBar();bar.WindowState=WindowState.Normal;bar.Show();bar.Activate();Appear();
-   if(!busy&&input.Text.Length==0&&!resultVisible&&HotWarning()!=""){status.Text=HotWarning();resultVisible=true;SyncDisplay();}
-   FirstGuide();
-   Say(new{visible=bar.IsVisible});}
- static void Say(object data){Console.WriteLine(json.Serialize(data));Console.Out.Flush();}
- static void End(string s){
-   paused=false;windowNumbers=null;waitingFocus=null;focusTail=null;
-   if(batch!=null&&batch.next>0&&batch.next<batch.plans.Count)
-     s+=" · 已核对 "+batch.next+" / "+batch.plans.Count+" 处，已写入的内容会保留";
+ static void Show(bool takeFocus=true){
+   ResetDismissal();RememberApp();PlaceBar();
+   bar.ShowActivated=takeFocus;bar.WindowState=WindowState.Normal;bar.Show();
+   if(takeFocus)bar.Activate();
+   Appear(takeFocus);
+   string warning=(preferences==null?"":preferences.warning)+HotWarning();
+   if(!busy&&input.Text.Length==0&&!resultVisible&&warning!=""){status.Text=warning;resultVisible=true;SyncDisplay();}
+   if(takeFocus)FirstGuide();
+   ReportVisibility();}
+ sealed class BarReceipt {
+   long pending;
+   bool expected;
+   internal void Expect(long number,bool visible){
+     pending=number;expected=visible;
+   }
+   internal long Take(bool visible){
+     if(pending<=0||expected!=visible)return 0;
+     long result=pending;pending=0;return result;
+   }
+ }
+ static readonly BarReceipt barReceipt=new BarReceipt();
+ static void ReportVisibility(){
+   bool visible=bar.IsVisible;
+   long barRequest=barReceipt.Take(visible);
+   if(barRequest>0)Say(new{visible,barRequest});
+   else Say(new{visible});
+ }
+ static void Say(object data){
+   var channel=hostChannel;
+   if(channel!=null){if(!channel.Closed)channel.Send(json.Serialize(data));return;}
+   Console.WriteLine(json.Serialize(data));Console.Out.Flush();
+ }
+ static string interruptedResult;
+ static int interruptedAt;
+ static bool NeedsResultCheck(){
+   return !busy&&resultVisible&&interruptedAt==seq&&interruptedResult!=null&&status.Text==interruptedResult;
+ }
+ static void End(string s,bool verifyResult=false){
+   bool stopping=s=="已停止";
+   bool fillSent=waitingPreview!=null&&waitingPreview.CloseWrite();
+   if(fillSent)verifyResult=true;
+   if(stopping&&fileOrder!=null&&fileOrder.writing){s=fileOrder.Progress();verifyResult=true;}
+   fileOrder=null;fileUndo=null;
+   // A second stop while the same dispatched result is still on screen
+   // has no new host work to cancel. Keep local stop cleanup active.
+   bool repeatedStop=stopping&&NeedsResultCheck();
+   if(repeatedStop)s=interruptedResult;
+   if(s=="已停止"&&LaunchPending())s="启动请求可能已发出，已停止后续操作，请核对窗口";
+   if(windowTrail!=null&&windowTrail.Owns(indicated))indicated=null;
+   windowTrail=null;routeFocus=null;
+   ForgetHeard();
+   if(transfer!=null&&transfer.dispatched){
+     // OLE may return or throw after the receiver took the request.
+     // A rejected PostMessage, in contrast, did not transfer ownership.
+     if(transfer.ole)verifyResult=true;
+     if(s=="已停止")s="投放请求已发出，已停止后续操作，请核对目标应用";
+   }
+   // A provider can fail after the dispatch callback but before readback.
+   // Keep its specific diagnostic through a later stop or rejected utterance.
+   if(InterruptNavigation()){
+     verifyResult=true;
+     if(s=="已停止"||String.IsNullOrWhiteSpace(s))s="已停止后续操作 · 控件操作可能已发出，请核对窗口";
+   }
+   if(InterruptDrag()){
+     // The worker may already have returned a specific release error.
+     // Keep that diagnostic until the user can verify the target.
+     verifyResult=true;
+     if(s=="已停止"||String.IsNullOrWhiteSpace(s))s="拖动已中断，请核对应用中的落点";
+   }
+   CancelModelDeadline();
+   requestedWindows=null;
+   // An onset can pause the request before the decoder recognizes "停止".
+   // Only suppress the second abort if nothing has run since that pause.
+   bool notify=!repeatedStop&&(!paused||cancelledOnPause!=seq);
+   cancelledOnPause=null;
+   if(s=="已停止"&&CheckingWrite&&(waitingPreview==null||fillSent))
+     s="已停止后续操作 · 填写可能已发出，请核对目标";
+   if(s=="已停止"&&draft!=null&&draft.writing)s="已停止后续操作 · 填写可能已发出，请核对目标";
+   if(draft!=null&&draft.rows!=null&&draft.rows.Done>0&&
+      (draft.rows.Done<draft.rows.Count||draft.query.letter&&!s.StartsWith(draft.rows.Progress,StringComparison.Ordinal))){
+     s=draft.rows.Progress+"。未自动撤销之前的填写。\n"+s;
+     verifyResult=true;
+   }
+   reviewingDraft=null;draft=null;recentAnswer=requestedAnswer=null;
+   foundFiles=requestedFiles=null;
+   fileWindows=null;fileHandoff=null;
+   reviewingSearch=null;reviewingApp=null;
+   if(s=="已停止"&&reviewing!=null)s="已停止后续操作 · 刚才的操作可能已发出，请核对结果";
+   reviewing=null;activations.Clear();
+   waitingPreview=null;waitingFill=null;
+   paused=false;windowNumbers=null;waitingFocus=null;focusTail=null;focusWait=null;
+   waitingLaunch=null;launchPage=browserPage=null;launchQuestion=null;applicationRequest=null;
+   modelView=pausedView=null;pageChange=null;refreshReview=null;reloads=0;
+   if(batch!=null&&batch.next>0&&(batch.next<batch.plans.Count||verifyResult||stopping||
+       afterTransfer&&leg<route.Length)){
+     string progress=batch.Progress();
+     if(progress!=null){
+       s=String.IsNullOrEmpty(s)?progress:s+" · "+progress;
+       verifyResult=true;
+     }
+   }
    seq++;busy=false;pending=null;transfer=null;selection=null;batch=null;afterTransfer=false;layout=null;resultVisible=!String.IsNullOrWhiteSpace(s)&&s!="已停止";
+   interruptedResult=verifyResult||stopping&&resultVisible?s:null;
+   interruptedAt=seq;
+   CancelDropRead();
+   if(notify)Say(new{cancel=true});
    Panel("controls",false);Panel("stop",false);status.Text=s;ClearMarkers();
-   Say(new{cancel=true});
  }
  static void Stop(bool interrupt=true,bool keepReference=false){
-   if(interrupt&&listener!=null)listener.Interrupt();
+   if(waitingPreview!=null)waitingPreview.CloseWrite();
+   // Capture may already have heard the user while the decoder still
+   // sees silence. Do not treat the rest of that utterance as a fresh task.
+   if(interrupt&&listener!=null)listener.Interrupt(speechLead!=null&&speechLead.Current(listener));
    if(!keepReference)indicated=null;
-   CancelSpeech();End("已停止");Silence();}
+   ResetSpeechState();End("已停止");Panel("live",false);Silence();}
  static void HideBar(){
    CloseGuide(false);
    ResetDismissal();
    if(!bar.IsVisible)return;
-   bar.Hide();Say(new{visible=false});
+   bar.Hide();ReportVisibility();
    Stop();previousTip=null;Mute();Panel("options",false);ResizePill(240);
  }
  static void Toggle(){if(bar.IsVisible&&!dismissing)DismissBar();else Show();}
- class Shared {
+ internal class Shared {
    public IntPtr handle;
    public string name;
    public int process;
  }
  static List<Shared> shared=new List<Shared>();
  static void Select(Shared w){
+   launchPage=null;
+   if(target!=w.handle||pid!=w.process){indicated=null;view=null;foundFiles=null;}
    CancelSpeech();target=w.handle;pid=w.process;
    choose.Content=w.name.Substring(0,Math.Min(12,w.name.Length))+" ▾";
    choose.ToolTip=w.name;ClearMarkers();
  }
+ // Only a manual change revokes the capture. Select is also used by
+ // normal multi-window requests and must not interrupt those requests.
+ static bool ChangeSharing(Shared requested){
+   var prior=requested==null?null:shared.Find(w=>w.handle==requested.handle);
+   if(requested==null?!pinned:pinned&&target==requested.handle&&pid==requested.process&&SameWindow(prior,requested))return false;
+   requestGeneration++;
+   if(listener!=null)listener.Interrupt(true);
+   Stop(false);
+   if(requested==null||!pinned){shared.Clear();last="";view=null;}
+   else if(prior!=null&&!SameWindow(prior,requested)){
+     // Same HWND can now name a different document or even another process.
+     shared.RemoveAll(w=>w.handle==requested.handle);last="";view=null;
+   }
+   pinned=requested!=null;
+   if(!pinned){
+     recent=target=IntPtr.Zero;recentProcess=pid=0;choose.ToolTip=null;
+   }else{
+     var selected=shared.Find(i=>i.handle==requested.handle&&i.process==requested.process);
+     if(selected==null){selected=requested;shared.Add(selected);}
+     Select(selected);
+   }
+   return true;
+ }
+ static bool PickShared(Shared offered,Shared current){
+   if(!SameWindow(offered,current)){
+     if(!busy)status.Text="窗口已变化，请重新选择共享窗口";
+     return false;
+   }
+   return ChangeSharing(current);
+ }
  static void Pick(){
-   if(busy)Stop();
    var menu=new ContextMenu();
    var auto=new MenuItem{Header="自动跟随当前应用",IsChecked=!pinned};
-   auto.Click+=delegate{Unpin();};menu.Items.Add(auto);
+   auto.Click+=delegate{if(ChangeSharing(null)){FollowApp();status.Text="跟随当前应用 · "+Scope();}};menu.Items.Add(auto);
    menu.Items.Add(new Separator());
    foreach(A a in A.RootElement.FindAll(TreeScope.Children,System.Windows.Automation.Condition.TrueCondition)){
      try{
        var c=a.Current;var handle=new IntPtr(c.NativeWindowHandle);
        if(c.ProcessId==System.Diagnostics.Process.GetCurrentProcess().Id||!IsWindowVisible(handle)||IsIconic(handle)||String.IsNullOrWhiteSpace(c.Name))continue;
-       var name=c.Name;var process=c.ProcessId;
+       var offered=WindowIdentity(handle);
+       if(offered==null||offered.process!=c.ProcessId)continue;
+       var name=offered.name;var process=offered.process;
        var w=pinned?shared.Find(i=>i.handle==handle&&i.process==process):null;
        var m=new MenuItem{Header=name.Substring(0,Math.Min(name.Length,55)).Replace("_","__"),IsChecked=w!=null};
        m.Click+=delegate{
-         if(!pinned){shared.Clear();last="";pinned=true;}
-         if(w==null){w=new Shared{handle=handle,process=process,name=name};shared.Add(w);}
-         Select(w);status.Text="已共享 "+shared.Count+" 个窗口 · "+Scope();input.Focus();
+         if(!PickShared(offered,Eligible(handle)?WindowIdentity(handle):null))return;
+         status.Text="已共享 "+shared.Count+" 个窗口 · "+Scope();input.Focus();
        };
        menu.Items.Add(m);
      }catch(ElementNotAvailableException){}
@@ -108,7 +237,7 @@ partial class Dive {
    public int id;
    public Rect rect;
  }
- static List<Item> Scan(IntPtr hwnd,int process,bool includeDocuments=false,bool speechPreview=false){
+ static List<Item> Scan(IntPtr hwnd,int process,bool includeDocuments=false,bool speechPreview=false,bool requireComplete=false){
    var root=A.FromHandle(hwnd);
    if(root.Current.ProcessId!=process||IsIconic(hwnd))throw new Exception("请重新选择可见窗口");
    var result=new List<Item>();
@@ -140,8 +269,11 @@ partial class Dive {
          }
          result.Add(new Item{element=a,id=result.Count,originalName=n,name=n.Substring(0,Math.Min(n.Length,90)),kind=type.ProgrammaticName.Substring(12),rect=r});
        }
-     }catch(ElementNotAvailableException){}
+     }catch(ElementNotAvailableException){if(requireComplete)return null;}
    }
+   // A preview may be partial. An automatic click cannot infer that its
+   // target is unique when a branch vanished or the scan reached its cap.
+   if(requireComplete&&(seen>=650||result.Count>=180||queue.Count!=0))return null;
    return result;
  }
 

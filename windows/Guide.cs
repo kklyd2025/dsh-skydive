@@ -16,8 +16,9 @@ partial class Dive {
  static Window guideWindow;
  static Grid guideRoot;
  static string GuideMarker {get{return Path.Combine(Path.GetDirectoryName(pref),"guide-v1.done");}}
- static bool SpeechInstalled {get{return File.Exists(Path.Combine(SpeechAssets.Root,"libvosk.dll"))&&
-   (SpeechAssets.Portable||File.Exists(Path.Combine(SpeechAssets.Root,"python.txt")))&&Directory.Exists(Path.Combine(SpeechAssets.Root,"vosk-model-small-cn-0.22"));}}
+ static bool SpeechInstalled {get{return SpeechAssets.Portable?!voiceNeedsRepair&&VoiceComplete(SpeechAssets.Root):
+   File.Exists(Path.Combine(SpeechAssets.Root,"libvosk.dll"))&&File.Exists(Path.Combine(SpeechAssets.Root,"python.txt"))&&
+   Directory.Exists(Path.Combine(SpeechAssets.Root,"vosk-model-small-cn-0.22"));}}
  static void BindGuide(){Btn("guideOpen").Click+=delegate{OpenGuide();};}
  static void FirstGuide(){
    if(offeredGuide||File.Exists(GuideMarker)||Environment.GetCommandLineArgs().Any(a=>a.StartsWith("--verify-")||a.EndsWith("-check")||a=="--sidebar-host"))return;
@@ -147,10 +148,10 @@ partial class Dive {
    guideIndex=page;Scene(page);
    var hot=activeHot>=0&&activeHot<3?HotName(activeHot):"DSH 侧边栏";
    string[] titles={"欢迎使用 Skydive Plus","从当前窗口开始","随时呼出浮条","说话也能操作","随时停下，放心开始"};
-   string[] captions={"说出或输入你的想法，Skydive 会在电脑上帮你操作。\n先试试让它找一个按钮。",
-     "默认将任务和控件名称发给 DSH 配置的模型。\n右键浮条，可调整窗口、截图和自动导航设置。",
+   string[] captions={"先输入“打开浏览器”，在本机打开空白页。\n这条指令无需配置模型 API。",
+     "复杂任务需要在 DSH 中配置可用的模型服务。\n任务和控件名称可能发给模型，截图可在设置中选择。",
      (hot.Contains("+")?"按 "+hot+"，或点击 DSH 侧边栏图标。":"点击 DSH 侧边栏的 Skydive 图标。")+"\n右键浮条可修改快捷键。",
-     (SpeechInstalled?"点击麦克风并确认后，语音在本机转成文字。":"点麦克风可下载中文语音组件，约 55 MB。")+"\n确认开麦后，转写的任务会发给模型。也可只用文字。",
+     (SpeechInstalled?"点击麦克风并确认后，语音在本机转成文字。":"点麦克风可下载中文语音组件，约 55 MB。")+"\n本地指令直接处理，复杂任务的转写会发给模型。",
      "点击停止按钮"+(stopHot?"或按 Ctrl + Alt + Esc":"")+"，可中断后续操作。\n执行前核对确认提示，已完成的操作会保留。"};
    ((TextBlock)guideRoot.FindName("heading")).Text=titles[page];
    ((TextBlock)guideRoot.FindName("caption")).Text=captions[page];

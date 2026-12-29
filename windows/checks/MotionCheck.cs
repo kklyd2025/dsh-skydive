@@ -39,6 +39,28 @@ partial class Dive {
    }
    ApplyDock(work,0);bar.UpdateLayout();
  }
+ static void CheckCursorMotion(){
+   int saved=opt.animations;
+   try{
+     opt.animations=1;
+     foreach(double scale in new[]{1.0,1.25,1.5,2.0}){
+       var basis=System.Windows.Media.Matrix.Identity;basis.Scale(1/scale,1/scale);
+       var path=new CursorTravel(null,basis,new POINT{x=-1920,y=1080},new POINT{x=640,y=-720},265);
+       double last=-1;
+       for(int i=0;i<=53;i++){
+         var p=path.scale.Transform(DesktopPoint(path.Frame(i*5)));
+         double px=(p.X*scale+1920)/2560;
+         double py=(1080-p.Y*scale)/1800;
+         if(Math.Abs(px-py)>.5/2560+.5/1800||px<last||px>1.0001)throw new Exception("cursor drift");
+         last=px;
+       }
+       if(Math.Abs(last-1)>.0001)throw new Exception("cursor endpoint");
+     }
+     opt.animations=2;
+     if(AnimateBar)throw new Exception("reduced motion");
+     Console.WriteLine("PASS cursor axes 100/125/150/200%, negative coordinates, reduced motion");
+   }finally{opt.animations=saved;}
+ }
  static async Task VerifyRetarget(){
    int mode=opt.animations;
    POINT mouse,after;
@@ -50,7 +72,7 @@ partial class Dive {
      Point origin=new Point(work.Left+work.Width*.25,work.Top+work.Height*.55);
      Point end=new Point(work.Left+work.Width*.75,origin.Y);
      Func<Point,Rect> box=p=>{var q=device.Transform(p);return new Rect(q.X-2,q.Y-2,4,4);};
-     previousTip=origin;tipTime=DateTime.UtcNow;
+     previousTip=device.Transform(origin);tipTime=Environment.TickCount;
      Fly(box(end),flight:1400);
      var handle=new System.Windows.Interop.WindowInteropHelper(agent).Handle;
      await Task.Delay(180);

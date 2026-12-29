@@ -50,7 +50,7 @@ partial class Dive {
          capture.Accept(new byte[1600]);
          if(!entered.Wait(3000))throw new Exception("capture stalled");
          int alerts=0;
-         engine.EarlyVoice=()=>alerts++;
+         engine.CaptureSignal=backlog=>{if(backlog)alerts++;};
          for(int i=0;i<40;i++)capture.Accept(new byte[1600]);
          if(!engine.CatchingUp||engine.PeakFrames!=40||alerts!=1)throw new Exception("queue alert");
          engine.Interrupt(true);

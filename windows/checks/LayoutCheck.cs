@@ -21,7 +21,7 @@ partial class Dive {
        if(layout==null||layout.Length!=2||layout[0].window.process!=a.Id||layout[1].window.process!=b.Id||
           pending==null||pending.action!="layout"||!Shown("controls"))throw new Exception("layout preview "+status.Text);
      };
-     preview(cmd);Confirm();
+     preview(cmd);Confirm(true);
      for(int j=0;j<60&&outlines.Count==0;j++)await Task.Delay(20);
      if(outlines.Count!=1||!outlines[0].IsVisible)throw new Exception("missing preview");
      Stop();await Task.Delay(750);
@@ -33,20 +33,20 @@ partial class Dive {
        throw new Exception("test move failed");
      var moved=Bounds(y.handle);
      if(moved==second)throw new Exception("test move ignored");
-     Confirm();for(int j=0;j<70&&busy;j++)await Task.Delay(80);
+     Confirm(true);for(int j=0;j<70&&busy;j++)await Task.Delay(80);
      if(busy||!status.Text.Contains("已移动")||Bounds(x.handle)!=first||Bounds(y.handle)!=moved)
        throw new Exception("stale layout applied "+status.Text);
      Record("layout stale blocked");
      second=moved;
      POINT before,after;
      if(!GetCursorPos(out before))throw new Exception("cursor unavailable");
-     preview(cmd);Confirm();for(int j=0;j<70&&busy;j++)await Task.Delay(80);await Task.Delay(160);
+     preview(cmd);Confirm(true);for(int j=0;j<70&&busy;j++)await Task.Delay(80);await Task.Delay(160);
      var l=Bounds(x.handle);var r=Bounds(y.handle);
      if(l.Left!=work.Left||l.Right!=r.Left||r.Right!=work.Right||l.Top!=work.Top||r.Top!=work.Top||
         l.Bottom!=work.Bottom||r.Bottom!=work.Bottom||busy||undoLayout==null)
        throw new Exception("layout mismatch "+l+" "+r+" "+work+" "+status.Text);
      Record("layout halves verified "+l+" "+r);
-     preview("恢复窗口布局");Confirm();for(int j=0;j<70&&busy;j++)await Task.Delay(80);await Task.Delay(160);
+     preview("恢复窗口布局");Confirm(true);for(int j=0;j<70&&busy;j++)await Task.Delay(80);await Task.Delay(160);
      if(Bounds(x.handle)!=first||Bounds(y.handle)!=second||busy)throw new Exception("restore failed "+status.Text);
      if(!GetCursorPos(out after))throw new Exception("cursor unavailable");
      Record("layout restored mouse="+(!Movement(before,after)));

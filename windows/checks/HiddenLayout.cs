@@ -179,6 +179,7 @@ partial class Dive {
  }
  // No Window.Show, tray, input polling, hotkeys, focus requests or screen capture.
  static void HiddenLayout(){
+   CheckCursorMotion();
    VerifyWindowNumbers();
    VerifyWrittenNavigation();
    var stack=(Grid)bar.Content;

@@ -1,9 +1,9 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-skydive',
+  id: 'dsh-skydive-plus',
   factory(require) {
     const React = require('react'), h = React.createElement
     async function request(op,ticket) {
-      const url = '/dsh-skydive.json?op='+op+(ticket?'&ticket='+encodeURIComponent(ticket):'')
+      const url = '/dsh-skydive-plus.json?op='+op+(ticket?'&ticket='+encodeURIComponent(ticket):'')
       const response=await fetch(url,{method:'GET',cache:'no-store',credentials:'same-origin'})
       if(response.status===403)throw Error('请从托盘完全退出 DeepSeek Harness 后重新打开，以加载新版插件。')
       if(!response.ok)throw Error((await response.text())||'HTTP '+response.status)
@@ -13,6 +13,9 @@ window.__ModuleLoader__.load({
       try {
         const status=await request('status')
         if(op==='status')return status
+        // A task may have started since the last poll. Hiding the bar
+        // cancels work, so expose Stop first and require a deliberate click.
+        if(op==='hide'&&status.busy)return status
         if(!status.ticket)throw Error('请完全退出并重启 DeepSeek Harness 以加载新版插件。')
         return await request(op,status.ticket)
       } catch(e){if(op!=='status')window.alert('Skydive · '+e.message)}
@@ -82,11 +85,11 @@ window.__ModuleLoader__.load({
         ref:button,title:info?.busy?'停止 Skydive':info?.visible?'隐藏 Skydive':info?.running?'打开 Skydive · 已就绪':info?'打开 Skydive':'Skydive · 正在连接', 'aria-label':info?.busy?'停止 Skydive':'Skydive', onClick:click,
         style:{background:'transparent',border:0,color:info?.busy?'#e87670':'inherit',zIndex:1,width:34,height:34,alignItems:'center',justifyContent:'center',borderRadius:10,transition:'opacity .15s ease',opacity:.62,padding:5,cursor:'pointer',display:'flex'},
         onMouseEnter:e=>e.currentTarget.style.opacity=1, onMouseLeave:e=>e.currentTarget.style.opacity=.62
-      }, info?.busy?h('span',{style:{width:13,height:13,borderRadius:3,background:'currentColor'}}):h('svg',{width:24,height:24,viewBox:'0 0 24 24',fill:'currentColor'},
-        h('path',{fillRule:'evenodd',d:'M9 1Q12 -1 15 1Q20 1 21 5Q25 8 23 13Q24 17 19 20Q17 25 11 23Q6 24 4 20Q0 18 1 13Q-1 9 2 6Q3 2 7 2ZM7.6 10L9.9 16.3Q11 18.6 13 16.9L14 14L17 13Q19 11 16.6 9.9L10 7.6Q7 7 7.6 10Z'})))
+      }, info?.busy?h('span',{style:{width:13,height:13,borderRadius:3,background:'currentColor'}}):h('svg',{width:24,height:24,viewBox:'0 0 256 256',fill:'currentColor','aria-hidden':true},
+        h('path',{d:'M37 104 204 47Q218 42 212 58L151 211Q145 225 138 210L111 152 176 83 94 136 36 118Q18 111 37 104ZM85 157Q92 149 101 158Q107 165 98 173L58 201Q51 205 56 196Z'})))
     }
     return {inject:['slots'],apply(ctx){
-      ctx.slots.inject('sidebar.footer.action',()=>ctx.slots.register({name:'sidebar.footer.action',id:'skydive',order:5},Button))
+      ctx.slots.inject('sidebar.footer.action',()=>ctx.slots.register({name:'sidebar.footer.action',id:'skydive-plus',order:5},Button))
     }}
   }
 })

@@ -38,8 +38,12 @@ partial class Dive {
      Task.Run(async ()=>{
        while(true){
          var line=Console.ReadLine();
-         if(line!="state"&&!(switches&&(line=="switch"||line=="rename"))&&(!field||line!="field"&&line!="shift"&&line!="restore"))break;
+         if(line!="state"&&!(switches&&(line=="switch"||line=="rename"))&&(!field||line!="field"&&line!="shift"&&line!="restore"&&line!="sensitive"&&line!="plain"))break;
          await dispatcher.InvokeAsync(()=>{
+           if(line=="sensitive"||line=="plain"){
+             System.Windows.Automation.AutomationProperties.SetName(box,line=="plain"?"":new string('A',90)+"API_KEY");
+             Console.WriteLine("field renamed");return;
+           }
            if(line=="rename"){
              System.Windows.Automation.AutomationProperties.SetName(check,"深色模式并提交");
              Console.WriteLine("renamed");return;
@@ -165,6 +169,14 @@ partial class Dive {
    }
    Console.WriteLine("PASS window correction, incomplete, rescoring, reset, stop and cancel");
    string choice,tail;
+   foreach(var literal in new[]{"“第二个”","「第二个窗口」然后打开设置","第二个然后打开“设置”","第一个不对『第二个』","第一个窗口然后打开设置”"}){
+     if(gate.WindowAnswer(literal,true)!=""||SplitWindowAnswer(literal,out choice,out tail)||WindowNumber(literal)!=0)
+       throw new Exception("quoted window answer accepted");
+   }
+   if(gate.WindowAnswer("“第二个",false)!=null||gate.WindowAnswer(second,true)!=""||
+      gate.WindowAnswer(second,true)!=second||gate.WindowAnswer("输入“第二个窗口然后打开设置”",true)!="输入“第二个窗口然后打开设置”")
+     throw new Exception("window answer changed dictation");
+   Console.WriteLine("PASS quoted window answers blocked, literal dictation preserved");
    if(gate.WindowAnswer(change+second+"，然后打开设置",true)!=second+"然后打开设置"||
       gate.WindowAnswer(second+"然后删除",true)!=""||
       gate.WindowAnswer(second+"然后打开设置然后",true)!=""||
@@ -189,7 +201,8 @@ partial class Dive {
    using(var b=new HiddenPeer()){
      a.Connect();
      b.Connect();
-     var list=new WindowNumbers{items=new[]{a.window,b.window},ticket=seq,until=DateTime.UtcNow.AddMinutes(1)};
+     var list=new WindowNumbers{ticket=seq,until=DateTime.UtcNow.AddMinutes(1)};
+     list.Describe(new[]{a.window,b.window}.ToList(),Bounds);
      var gate=new VoiceGate();
      var current=new[]{b.window,a.window}.ToList();
      var destination=list.Resolve(WindowNumber(await PairCommand(engine,"第二个窗口",gate)),current);
@@ -224,6 +237,15 @@ partial class Dive {
        group.names=tabs.Select(x=>x.name).ToArray();
        group.kinds=tabs.Select(x=>x.kind).ToArray();
        var numbered=new Reference{handle=target,process=pid,group=group,expires=DateTime.UtcNow.AddSeconds(60)};
+       if(!audio){
+         BeginRoute("点第二个然后再点它然后点下一个");
+         if(route.Length!=3||MarkIndex(numbered,CurrentTask())!=2)throw new Exception("lost reference chain");
+         var first=FollowMark(numbered,view,MarkIndex(numbered,CurrentTask()));
+         if(first==null||first.id!=item.id)throw new Exception("wrong initial numbered tab");
+         target=a.window.handle;pid=a.window.process;
+         if(FollowMark(numbered,view,2)!=null)throw new Exception("reference crossed to source");
+         target=b.window.handle;pid=b.window.process;
+       }
        RememberMark(item);
        var saved=indicated;
        if(saved==null)throw new Exception("missing reference");
@@ -246,6 +268,11 @@ partial class Dive {
        if(!RefersToMark(repeat)||SpokenReference(repeat)!="点它")throw new Exception("repeat not recognized");
        action=FollowMark(saved,view,0);
        if(action==null)throw new Exception("repeat reference lost");
+       if(!audio){
+         leg++;
+         var repeated=FollowMark(numbered,view,MarkIndex(numbered,CurrentTask()));
+         if(repeated==null||repeated.id!=action.id)throw new Exception("repeat resolved to another tab");
+       }
        Console.WriteLine("PASS repeat reference retained, horizontal translation rejected");
        item=view.controls[action.id];
        SelectTab(item,b.Alive);
@@ -256,6 +283,12 @@ partial class Dive {
        var next=await PairCommand(engine,"下一个");
        var neighbour=MatchOrdinal(numbered,view.controls,MarkIndex(numbered,next));
        if(neighbour==null||neighbour.name!="帮助")throw new Exception("relative reference changed");
+       if(!audio){
+         leg++;
+         var relative=FollowMark(numbered,view,MarkIndex(numbered,CurrentTask()));
+         if(relative==null||relative.id!=neighbour.id)throw new Exception("chain lost relative tab");
+         Console.WriteLine("PASS numbered route second, repeat, next and cross-process rejection");
+       }
        Console.WriteLine("PASS next tab resolved after selection");
        SelectTab(neighbour,b.Alive);
        if(!Selected(neighbour))throw new Exception("next not selected");

@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Controls.Primitives;
@@ -80,12 +79,12 @@ partial class Dive {
  static void RememberDock(int position){
    Combo("dock").SelectedIndex=position+1;
    if(opt.dock==position)return;
-   opt.dock=position;
-   try{
-     Directory.CreateDirectory(Path.GetDirectoryName(pref));
-     File.WriteAllText(pref,json.Serialize(opt));
-   }catch(IOException){status.Text="本次位置已调整，无法保存";}
-   catch(UnauthorizedAccessException){status.Text="本次位置已调整，无法保存";}
+   int prior=opt.dock;opt.dock=position;
+   try{preferences.Store(opt,false);}
+   catch(Exception){
+     opt.dock=prior;
+     if(!busy){status.Text="本次位置已调整，未覆盖原设置。请在设置中核对。";resultVisible=true;}
+   }
  }
  static void ChooseDock(int position){
    var work=DockWork(bar.IsVisible?hwnd:GetForegroundWindow());

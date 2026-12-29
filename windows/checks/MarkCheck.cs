@@ -120,7 +120,7 @@ partial class Dive {
      var before=await Task.Run(()=>Scan(from.handle,from.process));
      if(!before.Any(x=>x.name=="选择次数 0"))throw new Exception("clicked before approval");
      Record("ordinal old preview cancelled new preview third zero clicks");
-     Confirm();
+     Confirm(true);
      for(int i=0;i<150&&busy;i++)await Task.Delay(50);
      var after=await Task.Run(()=>Scan(from.handle,from.process));
      if(busy||!after.Any(x=>x.name=="选择次数 1 目标 C")||indicated==null||indicated.group.chosen!=3)
@@ -180,7 +180,7 @@ partial class Dive {
        await MarkCommand("点第二个");
        if(!Shown("controls")||pending==null||pending.action!="click")throw new Exception("missing preview "+status.Text);
        if(!PointerMessage(w.handle,MoveSampleTab,0,IntPtr.Zero))throw new Exception("reorder failed");
-       await Task.Delay(200);Confirm();
+       await Task.Delay(200);Confirm(true);
        for(int i=0;i<120&&busy;i++)await Task.Delay(50);
        var scan=await Task.Run(()=>Scan(w.handle,w.process));
        if(!scan.Any(x=>x.name=="选择次数 0")||!status.Text.Contains("变化"))throw new Exception("reorder "+status.Text);
@@ -189,7 +189,7 @@ partial class Dive {
        if(indicated==null||indicated.group==null||marker==null)throw new Exception("ambiguous click "+status.Text);
        await MarkCommand("2号");
        if(pending==null||!Shown("controls"))throw new Exception("missing second preview "+status.Text);
-       Confirm();
+       Confirm(true);
        for(int i=0;i<120&&busy;i++)await Task.Delay(50);
        scan=await Task.Run(()=>Scan(w.handle,w.process));
        Record("tab readback "+String.Join("/",scan.Where(x=>x.name.StartsWith("选择次数 ")).Select(x=>x.name))+" status "+status.Text);
@@ -202,7 +202,7 @@ partial class Dive {
        Record("second tab once mouse unchanged");
        await MarkCommand("再点它");
        if(pending==null||!Shown("controls")||!status.Text.Contains("第 2 项"))throw new Exception("repeat missing "+status.Text);
-       Confirm();
+       Confirm(true);
        for(int i=0;i<150&&busy;i++)await Task.Delay(50);
        scan=await Task.Run(()=>Scan(w.handle,w.process));
        if(busy||!scan.Any(x=>x.name=="选择次数 1 目标 A"))throw new Exception("repeat chose wrong tab "+status.Text);
@@ -219,7 +219,7 @@ partial class Dive {
            for(int i=0;i<110&&busy&&pending==null;i++)await Task.Delay(60);
            if(pending==null||!Shown("controls")||pending.action!="click"||Ordinal(task)!=-1)
              throw new Exception("voice mark missing "+status.Text);
-           Confirm();
+           Confirm(true);
            for(int i=0;i<120&&busy;i++)await Task.Delay(50);
            scan=await Task.Run(()=>Scan(w.handle,w.process));
            if(busy||!scan.Any(x=>x.name=="选择次数 2 目标 C"))throw new Exception("voice target "+status.Text);
@@ -234,7 +234,7 @@ partial class Dive {
            for(int i=0;i<150&&busy&&pending==null;i++)await Task.Delay(60);
            if(pending==null||!Shown("controls")||Neighbour(task)!=-1||!status.Text.Contains("第 3 项"))
              throw new Exception("spoken previous missing "+status.Text);
-           Confirm();
+           Confirm(true);
            for(int i=0;i<150&&busy;i++)await Task.Delay(50);
            scan=await Task.Run(()=>Scan(w.handle,w.process));
            if(busy||!scan.Any(x=>x.name=="选择次数 3 目标 A")||!GetCursorPos(out after)||Movement(before,after))
@@ -257,20 +257,20 @@ partial class Dive {
        if(indicated==null||indicated.kind!="CheckBox")throw new Exception("switch missing "+status.Text);
        await MarkCommand("帮我打开它");
        if(!Shown("controls")||pending==null||pending.text!="开启")throw new Exception("switch approval "+status.Text);
-       Confirm();for(int i=0;i<120&&busy;i++)await Task.Delay(50);
+       Confirm(true);for(int i=0;i<120&&busy;i++)await Task.Delay(50);
        if(busy||!status.Text.Contains("已核对"))throw new Exception("switch on "+status.Text);
        await MarkCommand("打开它");
        if(busy||!status.Text.Contains("已是目标状态"))throw new Exception("repeat on "+status.Text);
        Record("switch on confirmed repeat ignored");
        await MarkCommand("关掉它");
        if(pending==null||!PointerMessage(w.handle,MoveSampleTab+1,0,IntPtr.Zero))throw new Exception("change during preview");
-       await Task.Delay(150);Confirm();for(int i=0;i<120&&busy;i++)await Task.Delay(50);
+       await Task.Delay(150);Confirm(true);for(int i=0;i<120&&busy;i++)await Task.Delay(50);
        if(busy||!status.Text.Contains("已是目标状态"))throw new Exception("reverse "+status.Text);
        Record("switch changed during preview no reversal");
        foreach(var cmd in new[]{"把它打开","取消勾选它"}){
          await MarkCommand(cmd);
          if(pending==null||!Shown("controls"))throw new Exception("missing confirmation "+cmd);
-         Confirm();for(int i=0;i<120&&busy;i++)await Task.Delay(50);
+         Confirm(true);for(int i=0;i<120&&busy;i++)await Task.Delay(50);
          if(busy||!status.Text.Contains("已核对"))throw new Exception(cmd+status.Text);
        }
        scan=await Task.Run(()=>Scan(w.handle,w.process));
@@ -295,7 +295,7 @@ partial class Dive {
            var stopInput=LastInput();
            await SpeakSwitch(engine,"停止");
            bool clearedBeforeConfirm=!busy&&pending==null&&indicated==null;
-           Confirm();await Task.Delay(450);
+           Confirm(true);await Task.Delay(450);
            scan=await Task.Run(()=>Scan(w.handle,w.process));
            bool unchanged=scan.Any(x=>x.name=="变更 4");
            bool cursorRead=GetCursorPos(out after);
@@ -316,7 +316,7 @@ partial class Dive {
          opt.speed=0;
          await MarkCommand("标出深色模式");await MarkCommand("打开它");
          if(pending==null||pending.text!="开启")throw new Exception("missing slow preview");
-         Confirm();await Task.Delay(125);
+         Confirm(true);await Task.Delay(125);
          if(!busy||agent==null)throw new Exception("slow flight not visible");
          Stop();await Task.Delay(620);
          scan=await Task.Run(()=>Scan(w.handle,w.process));
@@ -329,7 +329,7 @@ partial class Dive {
            await MarkCommand(pace==1?"关掉它":"打开它");
            if(pending==null||!Shown("controls"))throw new Exception("speed trial preview");
            var timer=Stopwatch.StartNew();
-           Confirm();for(int i=0;i<300&&busy;i++)await Task.Delay(15);
+           Confirm(true);for(int i=0;i<300&&busy;i++)await Task.Delay(15);
            times[pace]=timer.ElapsedMilliseconds;
            if(busy||!status.Text.Contains("已核对"))throw new Exception("speed trial "+status.Text);
          }

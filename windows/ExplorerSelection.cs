@@ -8,6 +8,9 @@ partial class Dive {
    if(obj!=null&&Marshal.IsComObject(obj))Marshal.ReleaseComObject(obj);
  }
  static string[] ExplorerFiles(IntPtr source,int process){
+   return ExplorerPaths(source,process,false);
+ }
+ static string[] ExplorerPaths(IntPtr source,int process,bool directory){
    var cls=new StringBuilder(80);int actual;
    if(!Eligible(source)||GetWindowThreadProcessId(source,out actual)==0||actual!=process||
       GetClassName(source,cls,cls.Capacity)==0||cls.ToString()!="CabinetWClass")
@@ -29,6 +32,16 @@ partial class Dive {
      }
      if(match==null)throw new Exception("无法读取选区，请直接拖入文件");
      folder=((dynamic)match).Document;
+     if(directory){
+       object current=null,self=null;
+       try{
+         current=((dynamic)folder).Folder;
+         self=((dynamic)current).Self;
+         if(!(bool)((dynamic)self).IsFileSystem||!(bool)((dynamic)self).IsFolder||(bool)((dynamic)self).IsLink)
+           throw new Exception("请先打开一个本地文件夹");
+         return new[]{(string)((dynamic)self).Path};
+       }finally{ReleaseShell(self);ReleaseShell(current);}
+     }
      items=((dynamic)folder).SelectedItems();
      int size=((dynamic)items).Count;
      if(size<1||size>100)throw new Exception("请选中 1 至 100 个文件");
