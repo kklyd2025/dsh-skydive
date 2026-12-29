@@ -125,6 +125,23 @@ partial class Dive {
        vetoHead+@"(?:[，,。]*(?:[打启开进选聚勾取按切转返回滚向往上下左右翻展折收点单双右删发提拖复粘撤保确执输键填写听录追搜查改换关静操继接付支购分清注退重运安允授同]"+
        @"|取消勾?|恢复任?|接着|[向往][上下左右]|[上下]一|搜一))?[，,。！!]*\z");
    }
+   // The decoder can rescore an entire chain as just its final action.
+   // Remember only the veto flag, never promote a suffix to a command.
+   static readonly char[] vetoLetters="不别禁五服".ToCharArray();
+   static readonly char[] clauseStarts="然接之并，,。！？!?".ToCharArray();
+   static bool ChainedVeto(string body){
+     if(body.Length<3||body.IndexOfAny(vetoLetters)<0||body.IndexOfAny(clauseStarts)<0)return false;
+     var outside=OutsideSpeechQuotes(body);
+     if(outside.Length==0||outside.IndexOfAny(vetoLetters)<0)return false;
+     var parts=Regex.Split(outside,navigationBreaks);
+     for(int i=1;i<parts.Length;i++){
+       if(parts[i].IndexOfAny(vetoLetters)<0)continue;
+       string head=SpeechRequestBody(parts[i]);
+       if(VetoFragment(head)||Regex.IsMatch(head,negativeAction+"|"+uncertainVeto)||WebSearch.Veto(head))
+         return true;
+     }
+     return false;
+   }
    const string lead=@"^(?:(?:你|嗯|啊|既|那|我|就|请|先|再|帮我)[，,。 ]*){0,3}(?:然后|之后|接着(?!来)|并且|再帮我|不对|算了|说错了|改成|换成|改为|部队(?:改成|换成|改为))";
    static bool HasConnector(ref SpeechInput parsed){
      // 再帮我 can itself be the link. 麻烦您 can precede a different
@@ -297,7 +314,7 @@ partial class Dive {
            current.shortPrefix=true;
          }
        }
-       if(!current.vetoPrefix)current.vetoPrefix=VetoFragment(vetoBody);
+       if(!current.vetoPrefix)current.vetoPrefix=VetoFragment(vetoBody)||ChainedVeto(vetoBody);
        // A partial 不 can still become 不对. Only guard a detached
        // fragment or an empty final, never a completed correction.
        bool shortWord=body.Length>0&&(body[0]=='不'||body[0]=='我')&&
@@ -340,7 +357,7 @@ partial class Dive {
        // An unknown opening might be lost dictation or a veto. The first
        // partial must still reach the correction gate to stop the old task.
        // A later clean rescore cannot turn that same utterance into consent.
-       bool lostRepair=current.unclearRepair;
+       bool lostRepair=current.unclearRepair||final&&!uncertain&&NoisyHomeRepair(vetoBody);
        if(!String.IsNullOrEmpty(text)&&(text.IndexOf('改')>=0||text.IndexOf('换')>=0)&&(AmbiguousRepairPrefix(text)||
           text.Contains("补电")&&RetryNavigation(text)!=null)){
          if(!final)current.unclearRepair=true;

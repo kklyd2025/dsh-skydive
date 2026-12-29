@@ -50,6 +50,14 @@ function Assert-SkydiveRepairFailure([string]$Case,[scriptblock]$Invoke){
  throw "Expected repair rejection for $Case"
 }
 
+function Assert-InspectionMarker([string]$Expected){
+ $snapshot=Get-SkydiveFixtureState -Tree
+ $report=& $repairScript @options
+ if($report.RecoveryMarker -cne $Expected -or (Get-SkydiveFixtureState -Tree) -cne $snapshot){
+  throw "Read-only inspection marker expected $Expected got $($report.RecoveryMarker)"
+ }
+ "PASS read-only marker $Expected"
+}
 function Assert-SkydiveHistoryPreserved([string]$Case,[scriptblock]$Operation){
  $snapshot=Get-SkydiveFixtureState -Tree
  Assert-SkydiveRepairFailure $Case $Operation
@@ -87,6 +95,7 @@ try{
  $members=@(Get-ChildItem -LiteralPath $plugin -Recurse -File -Force | ForEach-Object FullName)
  $healthy=Get-SkydiveFixtureState
  $intactTree=Get-SkydiveFixtureState -Tree
+ Assert-InspectionMarker 'None'
  Assert-SkydiveRepairResult @(& $repairScript @options) @()
  if((Get-SkydiveFixtureState -Tree) -cne $intactTree){throw 'Inspection modified the intact fixture'}
  Remove-Item -LiteralPath $main,$layout
@@ -175,14 +184,28 @@ try{
  $cleanup={& $repairScript @options -Finalize -ConfirmFinalize}
  $entryStage=Join-Path $state '7.new'
  $savedClient=Join-Path $state '3.old'
- # A shared read permits preflight hashing but prevents the second replacement.
+ # A reader that denies delete allows hashing but prevents replacement.
  $lock=[IO.File]::OpenRead($client)
  try{
-  Assert-SkydiveRepairFailure 'replacement blocked after first write' {& $repairScript @options -Repair}
+  Assert-SkydiveHistoryPreserved 'shared read must fail before staging' {& $repairScript @options -Repair}
  }finally{$lock.Dispose()}
+ 'PASS shared read lock rejected before creating repair state'
+
+ # Inject a real lock only after the first replacement in an isolated copy.
+ $lateScript=Join-Path $work.FullName 'late-lock.ps1'
+ $loop='foreach($name in $changes){Invoke-RepairStep $name $false}'
+ if(!$scriptText.Contains($loop)){throw 'Replacement loop missing'}
+ $late=[pscustomobject]@{Handle=$null}
+ $lateLoop='foreach($name in $changes){Invoke-RepairStep $name $false;if($name -ceq "Bar.xaml"){$late.Handle=[IO.File]::OpenRead((Join-Path $root "client.js"))}}'
+ [IO.File]::WriteAllText($lateScript,$scriptText.Replace($loop,$lateLoop))
+ try{
+  Assert-SkydiveRepairFailure 'replacement blocked after first write' {& $lateScript @options -Repair}
+  if(!$late.Handle){throw 'Late lock was not exercised'}
+ }finally{if($late.Handle){$late.Handle.Dispose()}}
  if((Get-SkydiveFixtureState) -cne $broken -or ![IO.File]::Exists($journal) -or
     ![IO.File]::Exists((Join-Path $state '1.new'))){throw 'Partial repair was not reversed and staged'}
  Assert-SkydiveHistoryPreserved 'unfinished repair' $cleanup
+ Assert-InspectionMarker 'journal.json'
  $firstStage=Join-Path $state '1.new'
  $bytesNeeded=[IO.FileInfo]::new($firstStage).Length
  if($bytesNeeded -le 0){throw 'Missing staged fixture'}
@@ -205,6 +228,7 @@ try{
  if((Get-SkydiveFixtureState) -cne $healthy){throw 'Interrupted repair failed to resume'}
  [IO.File]::Move($complete,$undo)
  [IO.File]::Move($main,$entryStage)
+ Assert-InspectionMarker 'rollback.json'
  $paused=Get-SkydiveFixtureState -Tree
  Assert-SkydiveRepairFailure 'wrong recovery direction' {& $repairScript @options -Repair}
  if((Get-SkydiveFixtureState -Tree) -cne $paused){throw 'Repair silently continued rollback'}
@@ -263,7 +287,11 @@ try{
  }
  'PASS unrelated, impossible and out-of-step files refused before repair or rollback'
  $missingMarker=Join-Path $work.FullName 'detached.json'
+ Assert-InspectionMarker 'complete.json'
+ [IO.File]::Copy($complete,$journal)
+ try{Assert-InspectionMarker 'Ambiguous'}finally{[IO.File]::Delete($journal)}
  [IO.File]::Move($complete,$missingMarker)
+ Assert-InspectionMarker 'Unknown'
  try{
   Assert-SkydiveHistoryPreserved 'repair without history marker' $resumeRepair
   Assert-SkydiveHistoryPreserved 'rollback without history marker' $reverseRepair
@@ -343,6 +371,8 @@ try{
  $guardFile=Join-Path $plugin '.skydive-repair.lock'
  $guard=[IO.File]::Open($guardFile,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
  try{
+  if((& $repairScript @options).RecoveryMarker -cne 'Locked'){throw 'Concurrent inspection missed the repair lock'}
+  'PASS read-only marker Locked'
   Assert-SkydiveRepairFailure 'concurrent cleanup' $cleanup
  }finally{$guard.Dispose();[IO.File]::Delete($guardFile)}
  if(![IO.File]::Exists($complete) -or ![IO.File]::Exists($savedClient)){throw 'Concurrent cleanup consumed rollback data'}
@@ -386,6 +416,7 @@ try{
  Assert-SkydiveHistoryPreserved 'non-prefix cleanup gap' $cleanup
  [IO.File]::WriteAllBytes($savedClient,$secondClient)
  [IO.File]::Delete($savedLayout)
+ Assert-InspectionMarker 'finalizing.json'
  $cleanupTree=Get-SkydiveFixtureState -Tree
  Assert-SkydiveRepairResult @(& $repairScript @options) @()
  if((Get-SkydiveFixtureState -Tree) -cne $cleanupTree){throw 'Inspection resumed interrupted cleanup'}

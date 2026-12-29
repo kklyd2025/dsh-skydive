@@ -2,6 +2,38 @@ using System;
 using System.IO;
 
 partial class Dive {
+ static void CheckRevokedDropBinding(DropEndpoint original,System.Windows.Rect area){
+   var prior=transfer;var priorBinding=fileWindows;
+   bool working=busy,writing=confirmingWrite,held=paused,restricted=pinned;
+   try{
+     busy=confirmingWrite=true;paused=pinned=false;
+     foreach(bool ole in new[]{false,true})
+     foreach(string stage in new[]{"source","endpoint","stamp","dispatch","ok"}){
+       var recipient=new Shared{handle=new IntPtr(901),name="测试目标",process=32};
+       var live=recipient;
+       var binding=fileWindows=new FileWindows(false,recipient.name,null,label=>live,h=>live);
+       var job=transfer=new Transfer{binding=binding,window=recipient,files=new DropFile[0],endpoint=original,
+         source=new IntPtr(902),pickup=area,ole=ole,fileCheckStarted=Environment.TickCount};
+       job.Seal();
+       int reads=0;bool finalCheck=!ole;
+       Action<string> inspect=where=>{
+         if(!finalCheck||where!=stage)return;
+         live=null;
+         if(binding.Current())throw new Exception("replacement not detected");
+         live=recipient;
+       };
+       Func<bool> ready=()=>DropStillApproved(job,seq,55,s=>{inspect("stamp");return true;},
+         h=>{inspect("source");return area;},t=>{reads++;inspect("endpoint");return original;});
+       Func<bool> send=()=>{inspect("dispatch");return job.DispatchVerified(Environment.TickCount);};
+       bool issued=ole?new OleRelease().Query(false,true,200,ready,()=>System.Threading.Tasks.Task.FromResult(true),send,()=>finalCheck=true)
+         ==System.Windows.Forms.DragAction.Drop:ready()&&send();
+       if(issued!=(stage=="ok")||job.dispatched!=issued||issued&&send()||stage=="source"&&reads!=(ole?1:0)||
+          !issued&&(job.Local(Environment.TickCount)||ready()||send()))
+         throw new Exception("revoked binding "+stage+" ole="+ole+" sent="+issued+" reads="+reads);
+     }
+   }finally{transfer=prior;fileWindows=priorBinding;busy=working;confirmingWrite=writing;paused=held;pinned=restricted;}
+   Console.WriteLine("PASS 8 revoked bindings at source, endpoint, input and dispatch, two valid drops, no replay");
+ }
  static void CheckDropReceiverChanges(){
    var screen=new POINT{x=-1540,y=73};
    var client=new Box{right=640,bottom=400};
@@ -10,6 +42,7 @@ partial class Dive {
    var child=new System.Windows.Rect(-1860,-127,640,400);
    var receiver=new IntPtr(903);
    var original=new DropEndpoint(receiver,41,42,"Panel",root,child,client,local);
+   CheckRevokedDropBinding(original,root);
    var shifted=screen;shifted.x++;
    var moved=child;moved.Offset(1,0);
    var resized=client;resized.bottom++;

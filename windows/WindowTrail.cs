@@ -356,11 +356,10 @@ partial class Dive {
    // Select changes the target and resets speech once. Recheck the
    // committed state after the controls close, before starting any tail.
    internal bool AdvanceOnce(FocusWait wait,FocusAttempt attempt,Func<IntPtr,Shared> identity,Func<IntPtr> front){
-     if(!used||advanced||routeFocus!=this||wait==null||wait!=focusWait||
-        !SameWindow(expected,identity(expected.handle))||front()!=expected.handle||!CanCommit(ticket)||
-        advanced||routeFocus!=this||wait!=focusWait||!busy||!paused||!PlanCurrent(true)||
-        wait.Expired(Environment.TickCount)||!SameWindow(expected,waitingFocus)||
-        target!=expected.handle||pid!=expected.process||!attempt.Current(answer!=null)||trail!=null&&!trail.ResumeBound())return false;
+     Func<bool> valid=()=>used&&!advanced&&routeFocus==this&&wait!=null&&wait==focusWait&&busy&&paused&&
+       PlanCurrent(true)&&!wait.Expired(Environment.TickCount)&&SameWindow(expected,waitingFocus)&&
+       target==expected.handle&&pid==expected.process&&attempt.Current(answer!=null)&&(trail==null||trail.ResumeBound());
+     if(StableFocus(expected,identity,front,valid)!=FocusResult.Arrived||!CanCommit(ticket)||!valid())return false;
      advanced=true;return true;
    }
  }

@@ -24,8 +24,93 @@ partial class Dive {
    }
    Console.WriteLine("PASS "+cases+" detached spaced commands, continuation markers, deadline and fresh commands");
  }
+ static void CheckChainedVetoLoss(){
+   int count=0;
+   foreach(string lead in new[]{"打开设置然后","向下滚动，","切回上一个窗口之后","点击收藏夹并且","打开帮助接着"})
+   foreach(string veto in new[]{"不要发","请先别提","不 许 删","禁止授","不要，发","打开设置部队改成不要发","不要发送"})
+   foreach(string final in new[]{"发送","提交订单","继续","打开帮助"})
+   using(var engine=Offline.PreviewOnlyEngine()){
+     int clock=Int32.MaxValue-50;
+     var boundary=new SpeechBoundary(engine,()=>clock);
+     engine.Started=boundary.Started;
+     string suggestion;
+     string prefix=lead+veto;
+     boundary.Observe(prefix,false,engine.Revision,SpokenControl(prefix)!="",out suggestion);
+     var partial=boundary.Observe(final,false,engine.Revision,false,out suggestion);
+     var decision=boundary.Observe(final,true,engine.Revision,false,out suggestion);
+     if(partial!=SpeechBoundary.Decision.Wait||decision!=SpeechBoundary.Decision.Reject||suggestion!=null)
+       throw new Exception("lost spoken veto "+prefix+" -> "+final+" "+partial+"/"+decision);
+     clock=unchecked(clock+350);engine.SimulateBoundary();
+     if(boundary.Observe("提交",true,engine.Revision,false,out suggestion)!=SpeechBoundary.Decision.Reject)
+       throw new Exception("chained veto lost across endpoint "+prefix);
+     clock=unchecked(clock+1501);engine.SimulateBoundary();
+     if(boundary.Observe("输入明天",true,engine.Revision,false,out suggestion)!=SpeechBoundary.Decision.Pass)
+       throw new Exception("chained veto did not expire "+prefix);
+     count++;
+   }
+   foreach(string text in new[]{"输入「打开设置然后不要发」","搜索“打开帮助，禁止授”","打开设置然后输入不要发",
+     "打开帮助然后搜索不要发","打开设置然后点击「禁止授」","打开设置然后打开帮助不对改成打开主页",
+     "打开设置然后不要紧","切到日历然后别的窗口","输入「然后不要发","打开设置然后输入“不要，发”"})
+   using(var engine=Offline.PreviewOnlyEngine()){
+     var boundary=new SpeechBoundary(engine,()=>10);
+     string suggestion;
+     if(SpokenControl(text)!=""||boundary.Observe(text,true,engine.Revision,false,out suggestion)!=SpeechBoundary.Decision.Pass)
+       throw new Exception("chained veto literal "+text);
+   }
+   foreach(string next in new[]{"停止","暂停","静音","取消","先别动"})
+   using(var engine=Offline.PreviewOnlyEngine()){
+     var boundary=new SpeechBoundary(engine,()=>10);
+     string suggestion;
+     boundary.Observe("打开设置然后不要发",false,engine.Revision,false,out suggestion);
+     if(boundary.Observe(next,true,engine.Revision,SpokenControl(next)!=""||next=="静音",out suggestion)!=SpeechBoundary.Decision.Pass)
+       throw new Exception("chained veto swallowed interrupt "+next);
+   }
+   Console.WriteLine("PASS chained veto loss and deadline checks="+count+" literals=10 interrupts=5");
+ }
+ static void CheckNoisyHome(){
+   int controls=0,lost=0;
+   foreach(string start in new[]{"打开主业部队改成","打开主业，补电，换成","打 开 主 业 不 对 改 为","打开设置然后打开主业部队改成"}){
+     foreach(string tail in new[]{"不要发送","先停一下","取消","请先别提交","等一等","停止"}){
+       string expected=tail=="先停一下"||tail=="等一等"?"pause":"stop";
+       if(SpokenControl(start+tail)!=expected)throw new Exception("noisy control "+start+tail);
+       controls++;
+     }
+     foreach(string final in new[]{"发送","提交","继续"})
+     using(var engine=Offline.PreviewOnlyEngine()){
+       var boundary=new SpeechBoundary(engine,()=>10);
+       string suggestion;
+       boundary.Observe(start+"不要发",false,engine.Revision,false,out suggestion);
+       if(boundary.Observe(final,true,engine.Revision,false,out suggestion)!=SpeechBoundary.Decision.Reject)
+         throw new Exception("lost noisy veto "+start+final);
+       lost++;
+     }
+   }
+   const string lead="打开主业部队改成";
+   foreach(string word in new[]{"输入"+lead+"不要发送","搜索"+lead+"先停一下","输入「"+lead+"取消」","打开主业部队介绍","打开主页不对改成打开设置"}){
+     if(SpokenControl(word)!=""||NoisyHomeRepair(SpeechRequestBody(Normal(word))))
+       throw new Exception("noisy literal "+word);
+   }
+   foreach(string tail in new[]{"打开设置","我要发送","打开帮助然后提交","打开主业","提交订单","打开帮助按钮"})
+   using(var engine=Offline.PreviewOnlyEngine()){
+     var boundary=new SpeechBoundary(engine,()=>10);
+     string suggestion,word=lead+tail;
+     if(!UnclearSpeech(word,1)||RetryNavigation(word)!=(tail=="打开设置"?tail:null)||
+        boundary.Observe(word,true,engine.Revision,false,out suggestion)!=SpeechBoundary.Decision.Reject)
+       throw new Exception("unsafe noisy final "+word);
+   }
+   using(var engine=Offline.PreviewOnlyEngine()){
+     var boundary=new SpeechBoundary(engine,()=>10);
+     string suggestion;
+     boundary.Observe(lead+"打开设置",false,engine.Revision,false,out suggestion);
+     if(boundary.Observe("打开主页不对改成打开设置",true,engine.Revision,false,out suggestion)!=SpeechBoundary.Decision.Pass)
+       throw new Exception("clean final blocked");
+   }
+   Console.WriteLine("PASS noisy home controls="+controls+" lost veto="+lost+" literals/clean=5 held=6 clean final=1");
+ }
  public static void CheckSpokenRepair(){
+   CheckNoisyHome();
    CheckDetachedLiteral();
+   CheckChainedVetoLoss();
    int count=0;
    foreach(string prefix in new[]{"不要打","不许输","请先别打","禁止发","千万别，帮我再删",
      "请 先 不 要 输","禁 止","不 对 改 成 不 要 打","打开设置，说错了，换成不 许 授","不 要 打 开 设置"})
@@ -73,8 +158,39 @@ partial class Dive {
    CheckRepeatedSpokenEdits();
    CheckSpokenTableDirections();
    CheckNavigationVeto();
+   CheckChainedControls();
    CheckDroppedWant();
    CheckDirectControlSyntax();
+   CheckControlBatch();
+ }
+ static void CheckControlBatch(){
+   ConfigureSpeechPatterns();
+   var results=new System.Text.StringBuilder();
+   foreach(string prefix in new[]{"","暂停然后","不要，","别，先，","请帮我","输入","搜索","先停一下，","向下滚动部队换成","等一下之后打开帮助改为"})
+   foreach(string page in new[]{"打开设置","进入帮助","向上滚动","第一份","输入","点击","打开主页","「停止」"})
+   foreach(string change in new[]{"然后","，","之后","接着","不对改成","部队改为","补电换成","，改成，，","说错了","再换成","并且",""})
+   foreach(string tail in new[]{"打开帮助","提交","请先别发送","暂停","不要，提交","停一下","等一等","取消","不对改成停止","不要用百度搜索天气","点击停止","「取消」","继续","五要点击","输入停止",""}){
+     var actual=SpokenControl(prefix+page+change+tail);
+     results.Append(actual=="stop"?'S':actual=="pause"?'P':'-');
+   }
+   using(var sha=System.Security.Cryptography.SHA256.Create())
+     Console.WriteLine("control corpus count="+results.Length+" digest="+BitConverter.ToString(
+       sha.ComputeHash(System.Text.Encoding.ASCII.GetBytes(results.ToString()))).Replace("-",""));
+   string[] phrases={"打开设置不对改成打开帮助","打开设置不对改成先停一下","打开设置部队改成取消","打开设置然后停止",
+     "暂停然后打开设置改成取消","搜索打开设置改成停止","输入「打开设置改成停止」","不要，帮我打开设置",
+     "请帮我打开设置说错了改为打开主页","向下滚动补电换成不要提交","等一下，打开帮助，改为停止","请先别发送",
+     "打开日历然后打开设置改成先停一下，打开帮助","输入会议记录然后停止","打开主页改成点击停止","停一下"};
+   string[] expected={"","pause","stop","stop","stop","","","stop","","stop","stop","stop","pause","stop","","pause"};
+   for(int round=-1;round<9;round++){
+     long start=System.Diagnostics.Stopwatch.GetTimestamp(),before=GC.GetAllocatedBytesForCurrentThread();
+     for(int i=0;i<512;i++){
+       int j=i%phrases.Length;
+       if(SpokenControl(phrases[j])!=expected[j])throw new Exception("parse batch "+phrases[j]);
+     }
+     long elapsed=System.Diagnostics.Stopwatch.GetTimestamp()-start,bytes=GC.GetAllocatedBytesForCurrentThread()-before;
+     if(round>=0)Console.WriteLine("parse batch round="+round+" ticks="+elapsed+" bytes="+bytes+
+       " frequency="+System.Diagnostics.Stopwatch.Frequency);
+   }
  }
  static void CheckDirectControlSyntax(){
    int comparisons=0;
@@ -133,7 +249,41 @@ partial class Dive {
    }
    Console.WriteLine("PASS short possible negative lost="+count+" kept questions and interrupts=6");
  }
+ static void CheckChainedControls(){
+   int cases=0;
+   foreach(string lead in new[]{"暂停然后","先停一下，","等一下之后","暂停。接着","等一等并且"})
+   foreach(string nav in new[]{"打开设置改成","打开帮助，改为","向下滚动补电换成","打开帮助部队改成打开主页改为"})
+   foreach(string stop in new[]{"取消","别执行了","不要提交","停止"}){
+     string text=lead+nav+stop;
+     var gate=new VoiceGate();
+     var partial=new SpeechControl("暂停");
+     if(!gate.Hold("暂停",false,partial)||!gate.Consume(text,true,partial)||gate.PendingControl)
+       throw new Exception("chained stop lost "+text+" result="+SpokenControl(text));
+     foreach(string literal in new[]{"输入"+nav+stop,"搜索"+nav+stop,nav+"点击"+stop,"「"+nav+stop+"」"})
+       if(SpokenControl(lead+literal)!="pause")throw new Exception("chained literal "+lead+literal);
+     if(SpokenControl("打开日历然后"+nav+"先停一下，打开帮助")!="pause")
+       throw new Exception("chained middle pause "+nav);
+     cases++;
+   }
+   Console.WriteLine("PASS chained stop after pause="+cases+" literal guards="+(4*cases));
+ }
  static void CheckNavigationVeto(){
+   foreach(string raw in new[]{"打开设置然后、暂停","打开设置改成、先停一下","打开设置部队改成停 一 下！"})
+     if(SpokenControl(raw)!="pause")throw new Exception("punctuated pause "+raw);
+   foreach(string raw in new[]{"打开设置然后、停止","打开设置改成先停一下，然后停止","向下滚动补电改为等一等，取消"})
+     if(SpokenControl(raw)!="stop")throw new Exception("stop priority "+raw);
+   Console.WriteLine("PASS 6 punctuated controls and stop priority");
+   int interrupts=0;
+   foreach(string lead in new[]{"打开设置改成","打开帮助部队换成","向下滚动补电改为","打开设置部队改成打开帮助改为"})
+   foreach(string end in new[]{"先停一下","停一下","等一等","请您等一等","先别动","不用了","别执行了"}){
+     string expected=end.Contains("停")||end.Contains("等")?"pause":"stop";
+     string raw=lead+end;
+     if(SpokenControl(raw)!=expected||UnclearSpeech(raw,.1))throw new Exception("lost corrected control "+raw);
+     foreach(string literal in new[]{lead+"点击"+end,lead+"输入"+end,lead+"搜索"+end,lead+"「"+end+"」","输入"+raw,"搜索"+raw})
+       if(SpokenControl(literal)!="")throw new Exception("literal corrected control "+literal);
+     interrupts++;
+   }
+   Console.WriteLine("PASS "+interrupts+" navigation control aliases and "+(6*interrupts)+" literal guards");
    int vetoes=0,checks=0;
    foreach(string lead in new[]{"打开设置部队改成","打开设置，补电，改为","请帮我进入帮助不对换成",
       "打开设置部队改成打开帮助部队改成","向下滚动部队改成","打开主页，改成","不对，改为"})

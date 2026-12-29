@@ -15,6 +15,8 @@ partial class Dive {
    // Only count notices which opted in. An uninterrupted sequence of
    // controls should not keep rescanning every earlier control.
    static int stopCandidates,holdCandidates;
+   // Written only under posted. Zero avoids taking the lock when idle.
+   static volatile int captures;
    long replaceableOrder;
    readonly int? generation;
    readonly int request;
@@ -35,13 +37,26 @@ partial class Dive {
        if(waiting)return true;
      }
    }
+   // Post validates capture identity under the same lock, so obsolete
+   // entries for this listener form a prefix, ignoring device callbacks.
+   static void Prune(Offline source,ref List<DispatcherOperation> cancel){
+     for(var cursor=posted.First;cursor!=null;){
+       var n=cursor.Value;
+       cursor=cursor.Next;
+       if(n.engine!=source||!n.generation.HasValue)continue;
+       if(source.SameCapture(n.generation.Value))break;
+       n.RetireOperation(ref cancel);
+     }
+   }
    static bool FindGuard(ref List<DispatcherOperation> cancel){
      if(HostStopPending)return true;
      var source=listener;
      if(source==null)return false;
      if(source.Stopped)return true;
-     if(!source.OnsetQueued)return false;
+     if(captures==0&&!source.OnsetQueued)return false;
      lock(posted){
+       Prune(source,ref cancel);
+       if(!source.OnsetQueued)return false;
        // New capture events are behind any undrained captions. Retire
        // obsolete capture guards once, without running their UI actions.
        for(var cursor=posted.Last;cursor!=null;){
@@ -61,6 +76,7 @@ partial class Dive {
    void Detach(){
      if(node==null)return;
      posted.Remove(node);node=null;
+     if(generation.HasValue)--captures;
      if(replaceableOrder>0){
        --stopCandidates;
        if(retireOnHold)--holdCandidates;
@@ -72,7 +88,7 @@ partial class Dive {
    void Remove(){lock(posted)Detach();}
    void Deliver(){
      Action run;
-     lock(posted)run=delivery;
+     lock(posted)run=engine!=null&&(!generation.HasValue||engine.SameCapture(generation.Value))?delivery:null;
      try{if(run!=null)run();}finally{Remove();}
    }
    internal static void Retire(Offline source){
@@ -134,6 +150,7 @@ partial class Dive {
          PendingPartial.Release(action);return;
        }
        notice.node=posted.AddLast(notice);
+       if(generation.HasValue)++captures;
        if(replaceableOrder>0){
          ++stopCandidates;
          if(retireOnHold)++holdCandidates;
@@ -144,11 +161,16 @@ partial class Dive {
        if(guard)WakeDragForSpeech(request);
        var op=bar.Dispatcher.BeginInvoke(priority,new Action(notice.Deliver));
        op.Aborted+=(s,e)=>notice.Remove();
+       List<DispatcherOperation> cancel=null;
        bool retired;
        lock(posted){
          retired=notice.node==null;
          if(!retired)notice.operation=op;
+         // A paused listener may never reach a write check. Prune after
+         // the new guard is installed, then abort outside the lock.
+         if(generation.HasValue&&captures>1)Prune(engine,ref cancel);
        }
+       AbortPending(cancel);
        if(retired&&op.Status==DispatcherOperationStatus.Pending)op.Abort();
        if(op.Status==DispatcherOperationStatus.Aborted){notice.Remove();return;}
      }catch{notice.Remove();throw;}

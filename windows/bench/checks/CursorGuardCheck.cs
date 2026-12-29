@@ -3,6 +3,45 @@ using System.Windows;
 using System.Windows.Media;
 
 partial class Dive {
+ static void CheckLandingProbe(CursorDisplay display,POINT goal){
+   int failures=0;
+   foreach(string mode in new[]{"finalMonitor","firstRead","tip","lastRead","combined","reenter","oldPreview","stable"}){
+     bool landed=false,nested=false,inside=false;
+     int monitors=0,reads=0;
+     var flight=travel=new CursorTravel(null,Matrix.Identity,goal,goal,0,monitor:p=>{
+       monitors++;
+       if(mode=="finalMonitor"&&monitors==3||landed&&(mode=="firstRead"&&monitors==4||mode=="lastRead"&&monitors==5))
+         System.Threading.Thread.Sleep(440);
+       if(landed&&mode=="combined"&&monitors==4)System.Threading.Thread.Sleep(230);
+       return display;
+     });
+     flight.mover=new CursorSurfaceMover{
+       active=()=>true,
+       sample=()=>{
+         if(landed){
+           reads++;
+           if(mode=="tip")System.Threading.Thread.Sleep(440);
+           if(mode=="combined")System.Threading.Thread.Sleep(230);
+           if(mode=="reenter"&&!inside){inside=true;nested=flight.Arrived(goal);}
+         }
+         return new CursorSurface{corner=goal,tip=goal};
+       },
+       position=p=>{throw new Exception("unexpected movement in landing probe");}
+     };
+     bool success=false;
+     try{
+       flight.Start();landed=true;
+       if(mode=="oldPreview")System.Threading.Thread.Sleep(440);
+       success=flight.Arrived(goal);
+     }catch(OperationCanceledException){}
+     bool expected=mode=="stable"||mode=="oldPreview";
+     Console.WriteLine("stall result "+mode+" accepted="+success+" nested="+nested+" reads="+reads+" monitors="+monitors);
+     if(success!=expected||nested||flight.Current!=expected||mode=="firstRead"&&reads!=0||
+        (mode=="tip"||mode=="combined")&&monitors!=4||mode=="finalMonitor"&&landed)failures++;
+     flight.Cancel();
+   }
+   if(failures!=0)throw new Exception("landing probe failures="+failures);
+ }
  // Virtual monitor records and an in-memory overlay only. No HWND,
  // dispatcher animation, display enumeration or input device.
  public static void CheckCursorGuard(){
@@ -14,6 +53,7 @@ partial class Dive {
      var left=new CursorDisplay{monitor=new IntPtr(41),dpiX=120,dpiY=120,
        bounds=new DragBounds{left=-1920,right=0,top=-1080,bottom=0}};
      var goal=new POINT{x=-1920,y=-1080};
+     CheckLandingProbe(left,goal);
      if(!left.Contains(goal)||!left.Contains(new POINT{x=-1,y=-1}))throw new Exception("signed monitor edges");
      foreach(var gap in new[]{new POINT{x=0,y=-100},new POINT{x=-1,y=0},
          new POINT{x=-1921,y=-100},new POINT{x=-1800,y=-1081}}){

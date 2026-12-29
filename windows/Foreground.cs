@@ -139,17 +139,37 @@ partial class Dive {
      return seq==ticket&&requestGeneration==request&&inputChanges==edits&&input.Text.Length==0&&
        speechEpoch==(selected?unchecked(speech+1):speech)&&audio.Current();
    }
+   internal bool StagedFor(Shared expected,string tail,Func<IntPtr,Shared> identity,Func<IntPtr> front){
+     Func<bool> valid=()=>!pinned&&target==expected.handle&&pid==expected.process&&
+       shared.Count==1&&SameWindow(expected,shared[0])&&ReleasedState(tail);
+     return StableFocus(expected,identity,front,valid)==FocusResult.Arrived&&CanCommit(seq)&&valid();
+   }
    // End retires the old request, CancelSpeech resets the utterance.
    // Staging the remaining text should produce exactly one TextChanged.
    internal bool Released(string staged=null){
+     return ReleasedState(staged)&&CanCommit(seq)&&ReleasedState(staged);
+   }
+   bool ReleasedState(string staged){
      return !busy&&!paused&&focusWait==null&&seq==unchecked(ticket+1)&&requestGeneration==request&&
        speechEpoch==unchecked(speech+1)&&inputChanges==(staged==null?edits:unchecked(edits+1))&&
-       input.Text==(staged??"")&&audio.Current()&&CanCommit(seq);
+       input.Text==(staged??"")&&audio.Current();
    }
+ }
+ // A foreground query can outlive the window it sampled. Confirm both
+ // identity and focus again only on the path that would run the next step.
+ static FocusResult StableFocus(Shared expected,Func<IntPtr,Shared> identity,Func<IntPtr> front,Func<bool> valid){
+   for(int i=0;i<2;i++){
+     if(!valid()||!SameWindow(expected,identity(expected.handle))||!valid())return FocusResult.Interrupted;
+     var active=front();
+     if(!valid())return FocusResult.Interrupted;
+     if(active!=expected.handle)return i==0?FocusResult.Waiting:FocusResult.Interrupted;
+   }
+   return FocusResult.Arrived;
  }
  sealed class FocusWait {
    readonly ReadSettings settings=new ReadSettings();
    readonly Shared destination=CopyWindow(waitingFocus);
+   internal Shared Destination{get{return CopyWindow(destination);}}
    readonly Shared[] windows=shared.Select(CopyWindow).ToArray();
    readonly string[] path=(string[])route.Clone();
    readonly string tail=focusTail,command=task;
@@ -173,12 +193,10 @@ partial class Dive {
    // even if the replacement names exactly the same destination.
    internal FocusResult CheckFocus(Func<IntPtr,Shared> identity,Func<IntPtr> front,FocusAttempt attempt=null){
      if(attempt==null)attempt=new FocusAttempt();
-     if(!Valid()||!attempt.Current()||!SameWindow(destination,identity(destination.handle))||
-        !Valid()||!attempt.Current())return FocusResult.Interrupted;
-     var active=front();
-     if(!Valid()||!attempt.Current())return FocusResult.Interrupted;
-     if(active!=destination.handle)return FocusResult.Waiting;
-     return CanCommit(token)?FocusResult.Arrived:FocusResult.Denied;
+     var result=StableFocus(destination,identity,front,()=>Valid()&&attempt.Current());
+     if(result!=FocusResult.Arrived)return result;
+     if(!CanCommit(token))return FocusResult.Denied;
+     return Valid()&&attempt.Current()?FocusResult.Arrived:FocusResult.Interrupted;
    }
  }
  static FocusWait focusWait;
@@ -219,7 +237,10 @@ partial class Dive {
    shared.Clear();shared.Add(w);target=w.handle;pid=w.process;last="";view=null;
    if(tail.Length==0){End("已切换到 "+w.name);return;}
    input.Text=tail;
-   if(attempt.Released(tail))Submit(null,true);
+   // TextChanged may have pumped another command. Do not follow a new
+   // foreground window or silently redirect the old remainder.
+   if(attempt.StagedFor(wait.Destination,tail,TrailIdentity,FrontApp))Submit(null,true);
+   else if(attempt.Released(tail))status.Text="目标窗口已变化，后续指令已保留，请核对后再发送";
  }
  static bool Eligible(IntPtr h){
    if(h==IntPtr.Zero||h==hwnd||!IsWindowVisible(h)||IsIconic(h))return false;

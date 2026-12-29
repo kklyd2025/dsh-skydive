@@ -156,6 +156,81 @@ partial class Dive {
    }
    Console.WriteLine("PASS "+cases+" first-packet commit races during retirement, provisional and confirmed speech blocked, noise released");
  }
+ static void CheckIdleCaptionRelease(){
+   using(var engine=Offline.PreviewOnlyEngine()){
+     Stop(false);busy=paused=false;engine.ReadWindow=w=>null;WireVoice(engine,ticks:()=>30);
+     const int rounds=2048,width=16;
+     var refs=new WeakReference[rounds];
+     int stale=0,device=0,aborted=0;
+     var hooks=bar.Dispatcher.Hooks;
+     DispatcherHookEventHandler count=(s,e)=>Interlocked.Increment(ref aborted);
+     hooks.OperationAborted+=count;
+     try{
+       Task.Run(()=>{
+         SpeechNotice.Device(engine,()=>device++);
+         for(int i=0;i<rounds;i++){
+           int capture;
+           if(!engine.TryCaptureStamp(engine.Revision,out capture))throw new Exception("missing idle generation");
+           var payload=new byte[1024];
+           refs[i]=new WeakReference(payload);
+           Action callback=()=>{GC.KeepAlive(payload);stale++;};
+           for(int j=0;j<width;j++)
+             SpeechNotice.Post(engine,capture,requestGeneration,null,null,callback,guard:false);
+           engine.Interrupt(true);
+         }
+       }).GetAwaiter().GetResult();
+     }finally{hooks.OperationAborted-=count;}
+     // No Waiting(), no new generation and no dispatcher pump yet:
+     // the final group is still queued, earlier payloads must be collectable.
+     GC.Collect();
+     int retained=0;
+     foreach(var item in refs)if(item.IsAlive)retained++;
+     bool lastAlive=refs[rounds-1].IsAlive;
+     LayoutPump(90);
+     GC.Collect();
+     bool remaining=refs[rounds-1].IsAlive;
+     Console.WriteLine("idle backlog posts="+(rounds*width)+" retired="+aborted+
+       " retainedBeforePump="+retained+" lastAliveAfterPump="+remaining+" stale="+stale+" device="+device);
+     if(retained!=1||!lastAlive||remaining||aborted!=(rounds-1)*width||stale!=0||
+        device!=1||SpeechNotice.Waiting()||engine.OnsetQueued||bar.IsVisible)
+       throw new Exception("idle caption lifetime");
+     Mute();
+   }
+ }
+ static void CheckCaptionLifetime(){
+   foreach(bool guarded in new[]{false,true})
+   using(var engine=Offline.PreviewOnlyEngine()){
+     Stop(false);input.Text="保留";busy=paused=false;
+     engine.ReadWindow=w=>null;WireVoice(engine,ticks:()=>30);
+     int stale=0,fresh=0,device=0,retired=0,peak=0;
+     var hooks=bar.Dispatcher.Hooks;
+     DispatcherHookEventHandler abort=(s,e)=>Interlocked.Increment(ref retired);
+     hooks.OperationAborted+=abort;
+     const int rounds=256,width=16;
+     try{
+       Task.Run(()=>{
+         SpeechNotice.Device(engine,()=>device++);
+         for(int i=0;i<rounds;i++){
+           int capture;
+           if(!engine.TryCaptureStamp(engine.Revision,out capture))throw new Exception("caption generation");
+           for(int j=0;j<width;j++)
+             SpeechNotice.Post(engine,capture,requestGeneration,null,null,()=>stale++,guard:false,replaceableOrder:j+1);
+           engine.Interrupt(true);
+           if(!engine.TryCaptureStamp(engine.Revision,out capture))throw new Exception("next generation");
+           if(guarded)SpeechNotice.Post(engine,capture,requestGeneration,null,null,()=>fresh++);
+           if(SpeechNotice.Waiting()!=guarded)throw new Exception("wrong fresh guard");
+           peak=Math.Max(peak,(i+1)*(width+(guarded?1:0))-retired);
+         }
+       }).GetAwaiter().GetResult();
+     }finally{hooks.OperationAborted-=abort;}
+     LayoutPump(100);
+     Console.WriteLine("caption backlog guarded="+guarded+" rounds="+rounds+" peakPending="+peak+
+       " retired="+retired+" stale="+stale+" fresh="+fresh+" device="+device);
+     if(peak!=(guarded?1:0)||stale!=0||device!=1||fresh!=(guarded?1:0)||engine.OnsetQueued||
+        SpeechNotice.Waiting()||bar.IsVisible||input.Text!="保留")throw new Exception("stale caption backlog");
+     Mute();
+   }
+ }
  static void CheckRetiredNotices(){
    using(var engine=Offline.PreviewOnlyEngine()){
      Stop(false);input.Text="保留";busy=true;paused=false;
@@ -197,6 +272,8 @@ partial class Dive {
    input=(TextBox)bar.FindName("input");status=(TextBlock)bar.FindName("status");
    opt.read=false;pinned=true;Combo("vision").SelectedIndex=0;
    CheckRetiredNotices();
+   CheckCaptionLifetime();
+   CheckIdleCaptionRelease();
    CheckCommitDuringRetirement();
    foreach(bool final in new[]{false,true})
    using(var engine=Offline.PreviewOnlyEngine()){
@@ -288,6 +365,9 @@ partial class Dive {
    }finally{option.IsChecked=before;}
    Console.WriteLine("PASS 128 quoted partials per caption, draft final, delayed rejection, stop and negative veto");
    CheckHoldBacklog();
+   CheckChainedStopQueue();
+   CheckDelayedControlSyntax();
+   CheckQueuedVetoLoss();
    CheckControlBurst();
    CheckAbortedPartial();
  }
@@ -325,6 +405,70 @@ partial class Dive {
      Stop(false);Mute();
    }
    Console.WriteLine("PASS 4 pause or mute finals each retired 192 old results, preserved safety, request, device and newer notice");
+ }
+ static void CheckQueuedVetoLoss(){
+   foreach(bool drain in new[]{false,true})
+   foreach(string start in new[]{"打开设置然后不要发","打开帮助，禁止授","向下滚动接着请先别提","切回上一个窗口之后不要发送"})
+   using(var engine=Offline.PreviewOnlyEngine()){
+     Stop(false);input.Text="保留";busy=true;paused=false;pending=new Reply{action="fill"};
+     int forwarded=0;
+     engine.ReadWindow=w=>null;
+     WireVoice(engine,(word,final)=>{if(final&&word=="发送"){forwarded++;input.Text="拦截测试";}},ticks:()=>100);
+     int stamp=engine.Revision;
+     Task.Run(()=>engine.Transcript(start,false,stamp)).GetAwaiter().GetResult();
+     if(drain)LayoutPump(50);
+     Task.Run(()=>engine.Transcript("发送",true,stamp)).GetAwaiter().GetResult();
+     LayoutPump(70);
+     if(forwarded!=0||engine.OnsetQueued||SpeechNotice.Waiting()||bar.IsVisible||input.Text!="保留"||busy||pending!=null)
+       throw new Exception("chained veto delivery "+start+" drained="+drain+" forwarded="+forwarded+" "+status.Text);
+     Mute();
+   }
+   Console.WriteLine("PASS 8 chained veto rescores, queued and drained, no forwarded send or pending fill");
+ }
+ static void CheckDelayedControlSyntax(){
+   foreach(string word in new[]{"暂停然后打开设置改成取消","打开设置改成先停一下","静音","关闭麦克风","打开设置不对改成打开帮助"}){
+     using(var engine=Offline.PreviewOnlyEngine()){
+       Stop(false);input.Text="保留";busy=true;paused=false;pending=new Reply{action="fill"};
+       int now=100,duplicates=0;
+       engine.ReadWindow=w=>null;WireVoice(engine,ticks:()=>now);
+       var original=engine.Immediate;
+       engine.Immediate=text=>{duplicates++;return original(text);};
+       int stamp=engine.Revision;
+       Task.Run(()=>engine.Transcript(word,true,stamp)).GetAwaiter().GetResult();
+       now+=801;
+       LayoutPump(80);
+       bool stop=word=="暂停然后打开设置改成取消",pause=word=="打开设置改成先停一下";
+       bool closed=word=="静音"||word=="关闭麦克风";
+       if(duplicates!=0||engine.OnsetQueued||SpeechNotice.Waiting()||bar.IsVisible||input.Text!="保留"||
+          (listener==null)!=closed||stop&&(busy||pending!=null||status.Text!="已停止")||
+          pause&&(!busy||!paused)||status.Text.Contains("延迟")!=(!stop&&!pause&&!closed))
+         throw new Exception("delayed control handoff "+word+" duplicates="+duplicates+" "+status.Text);
+       Stop(false);Mute();
+     }
+   }
+   Console.WriteLine("PASS 5 delayed finals, no UI reparse, stop, pause and mute retained, stale navigation rejected");
+ }
+ static void CheckChainedStopQueue(){
+   foreach(bool drain in new[]{false,true})
+   foreach(string text in new[]{"暂停然后打开设置改成取消","暂停，打开帮助，，改为，，停止","暂停接着向下滚动补电换成不要提交"})
+   using(var engine=Offline.PreviewOnlyEngine()){
+     Stop(false);input.Text="保留";busy=true;paused=false;pending=new Reply{action="fill"};
+     engine.ReadWindow=w=>null;
+     WireVoice(engine,ticks:()=>100);
+     int stamp=engine.Revision;
+     Task.Run(()=>engine.Transcript("暂停",false,stamp)).GetAwaiter().GetResult();
+     if(drain){
+       LayoutPump(60);
+       if(!paused||!busy)throw new Exception("missing pause before chained stop");
+     }
+     Task.Run(()=>engine.Transcript(text,true,stamp)).GetAwaiter().GetResult();
+     LayoutPump(80);
+     if(busy||pending!=null||engine.OnsetQueued||SpeechNotice.Waiting()||bar.IsVisible||
+        input.Text!="保留"||status.Text!="已停止")
+       throw new Exception("chained stop dispatch "+text+" drained="+drain+" "+status.Text);
+     Mute();
+   }
+   Console.WriteLine("PASS 6 chained stops with pause queued or delivered, no outstanding fill or notice");
  }
  static void CheckControlBurst(){
    foreach(bool stop in new[]{false,true})

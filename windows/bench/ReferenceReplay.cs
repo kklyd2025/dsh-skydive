@@ -6672,7 +6672,7 @@ partial class Dive {
    input=(System.Windows.Controls.TextBox)bar.FindName("input");
    status=(System.Windows.Controls.TextBlock)bar.FindName("status");
    opt.read=false;pinned=true;
-   int n=0,held=0,cancelled=0,matched=0;
+   int n=0,held=0,cancelled=0,matched=0,missHeld=0,missStop=0,missLiteral=0,missLabel=0;
    var lines=File.ReadAllLines(log);
    if(lines.Length!=25||!Regex.IsMatch(lines[24],@"^matched=\d+/24 duplicates=0 .* workerExit=0 "))throw new Exception("revision log incomplete");
    foreach(string line in lines){
@@ -6685,6 +6685,11 @@ partial class Dive {
      string text=hold?answer.Substring(5):answer;
      string[] parts=m.Groups[4].Value.Split('|');
      if(text==expected&&!hold)matched++;
+     else if(hold)missHeld++;
+     else if(slot>=6&&slot<=9)missStop++;
+     else if(slot==4||slot==5)missLiteral++;
+     else if(slot==10)missLabel++;
+     else throw new Exception("unclassified revision mismatch "+id);
      n++;
      if(hold||slot>=6&&slot<=9){
        if(!hold&&SpokenControl(text)!="stop")throw new Exception("lost veto in "+id);
@@ -6706,6 +6711,8 @@ partial class Dive {
              LayoutPump(70);
            }finally{Console.SetOut(writer);}
            int cancels=output.ToString().Split(new[]{"\"cancel\":true"},StringSplitOptions.None).Length-1;
+           if(hold&&text=="打开主业部队改成打开设置")
+             Assert(status.Text.Contains("若要“打开设置”，请单独重说这一步")&&heardReview==null,"repeat prompt only "+id);
            Assert(cancels==1&&!busy&&pending==null&&indicated==null&&listener==engine&&input.Text=="草稿"&&!bar.IsVisible,
              "revision veto or hold cleared pending and mark, retained draft "+id+" queued="+queued+" cancels="+cancels+" status="+status.Text);
            Mute();
@@ -6726,9 +6733,10 @@ partial class Dive {
      else Assert(!blocked&&final==text,"literal or chain remains intact "+id);
    }
    Assert(lines[24].StartsWith("matched="+matched+"/24 ")&&n==24&&!bar.IsVisible,"consistent strict transcript count");
+   Console.WriteLine("PASS mismatches held={0} stopped={1} literal={2} label={3}",missHeld,missStop,missLiteral,missLabel);
    int protectedTails=0;
    foreach(string partial in new[]{"打开帮助部队改成不要提交","打开帮助补电换成请先别打开设置",
-      "打开帮助不对改成我 要 发 送","打开设置部队改成我要打开帮助"})
+      "打开帮助不对改成我 要 发 送","打开设置部队改成我要打开帮助","打开主业部队改成不要发送","打开主业部队改成我要发送"})
    foreach(bool queued in new[]{false,true})
    foreach(bool lost in new[]{false,true})
    using(var engine=Offline.PreviewOnlyEngine()){

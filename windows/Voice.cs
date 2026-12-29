@@ -84,7 +84,7 @@ partial class Dive {
  // bypass competing mute/launch checks. Keep vetoes like 不要继续
  // on the full path even though they also stop the current action.
  static bool PlainInterrupt(string text){
-   return ExactPause(text)||text=="等一等"||text=="停一下"||
+   return SpokenPauseClause(text)||
      (ExactStop(text)&&text!="不要继续"&&text!="别动");
  }
  static bool IsPause(string text){return ExactPause(Normal(text));}
@@ -162,7 +162,7 @@ partial class Dive {
  static string NavigationControlTail(string body){
    if(String.IsNullOrEmpty(body)||body.Length<5||body.Length>256||
       "打进选向不说算".IndexOf(body[0])<0)return null;
-   const string page=@"(?:"+correctionPage+@"|向[上下]滚动)";
+   const string page=@"(?:"+correctionPage+@"|向[上下]滚动|打开主业(?=[，,。]*(?:部队|补电|不对)))";
    const string change=@"(?:改成|改为|换成)";
    const string marker=@"(?:部队|补电|不对|说错了|算了)";
    const string step=@"\A(?:"+page+@"[，,。]*(?:"+marker+@"[，,。]*(?:"+change+@"[，,。]*)?|"+change+@"[，,。]*)|(?:不对|说错了|算了)[，,。]*(?:"+change+@"[，,。]*)?)";
@@ -179,9 +179,11 @@ partial class Dive {
    // The capture worker must be able to publish a standalone interrupt
    // without initializing the clause parser on its first callback.
    if(ExactStop(text))return "stop";
-   if(ExactPause(text)||text=="等一等"||text=="停一下")return "pause";
+   if(SpokenPauseClause(text))return "pause";
    if(text=="静音"||text=="关闭麦克风"||String.IsNullOrEmpty(text))return "";
    var clean=Normal(OutsideSpeechQuotes(text)).Trim(controlEdges);
+   // Quoted words can be the only apparent controls in a transcript.
+   if(clean.Length!=text.Length&&clean.IndexOfAny(controlLetters)<0)return "";
    // A direct, single-clause veto does not need the clause array or a
    // navigation correction parse. Keep multi-clause and quoted cases on
    // the full path, including corrections that contain another command.
@@ -190,20 +192,44 @@ partial class Dive {
       !System.Text.RegularExpressions.Regex.IsMatch(clean,voiceBreaks))return "stop";
    return ParseControlClauses(clean);
  }
+ // Request cleanup can turn 先停一下 into 停一下. Use the same complete
+ // voice clauses after corrections, without widening typed commands.
+ static bool SpokenPauseClause(string part){
+   return ExactPause(part)||part=="等一等"||part=="停一下";
+ }
+ static bool SpokenStopClause(string part){
+   return ExactStop(part)||part=="先别动"||part=="别执行了"||part=="不用了";
+ }
+ // Keep punctuation within "打开设置，改成，暂停" together. Scan each
+ // navigation correction independently, even after an earlier pause.
+ const string navigationBreaks=@"(?:然后|接着(?!来)|之后|并且|[！？!?]|(?=[，,。])(?<![，,。]|改成|改为|换成|部队|补电|不对|说错了|算了)(?>[，,。]+)(?!改成|改为|换成|部队|补电|不对|说错了|算了))";
  static string ParseControlClauses(string clean){
+   bool pause=false,detachedVeto=false;
    if(clean.Contains("部队")||clean.Contains("补电")||clean.Contains("改")||clean.Contains("换")){
-     var tail=NavigationControlTail(SpeechRequestBody(clean));
-     if(!String.IsNullOrEmpty(tail)){
-       if(ExactStop(tail)||System.Text.RegularExpressions.Regex.IsMatch(tail,negativeAction+"|"+uncertainVeto)||
+     foreach(var segment in System.Text.RegularExpressions.Regex.Split(clean,navigationBreaks)){
+       // A segment can supply only a veto, stop or pause. In particular
+       // skip unrelated navigation before a control later in the chain.
+       if(segment.IndexOfAny(controlLetters)<0)continue;
+       var tail=NavigationControlTail(SpeechRequestBody(segment));
+       if(String.IsNullOrEmpty(tail))continue;
+       if(SpokenStopClause(tail)||System.Text.RegularExpressions.Regex.IsMatch(tail,negativeAction+"|"+uncertainVeto)||
           WebSearch.Veto(tail))return "stop";
-       if(IsPause(tail))return "pause";
+       if(SpokenPauseClause(Normal(tail)))pause=true;
      }
    }
    if(clean.Contains("部队")&&System.Text.RegularExpressions.Regex.IsMatch(clean,@"^(?:第[一二两三四五六七八九十0-9]+个窗口|打开设置|打开帮助)部队(?:停止|取消|暂停)$"))
      clean=clean.Replace("部队","不对");
-   bool pause=false,detachedVeto=false;
+
    foreach(var clause in System.Text.RegularExpressions.Regex.Split(clean,voiceBreaks)){
+     // A detached negative still governs a following affirmative command
+     // such as "不要，提交", even if that clause has no control letters.
+     if(!detachedVeto&&clause.IndexOfAny(controlLetters)<0)continue;
      var part=WithoutAddress(clause);
+     var normalized=Normal(part);
+     if(SpokenStopClause(normalized))return "stop";
+     // A pause cannot settle the utterance. Continue looking for a
+     // stronger veto, without running action patterns on the pause itself.
+     if(!detachedVeto&&SpokenPauseClause(normalized)){pause=true;continue;}
      // Do not let a lost negative become permission to click an ordinal.
      // Only command clauses match, never a label or quoted dictation.
      var command=SpeechRequestBody(ClauseCommand(part));
@@ -220,8 +246,7 @@ partial class Dive {
      }
      if(WebSearch.Veto(command)||System.Text.RegularExpressions.Regex.IsMatch(command,negativeAction)||
         System.Text.RegularExpressions.Regex.IsMatch(command,uncertainVeto))return "stop";
-     if(IsStop(part)||part=="先别动"||part=="别执行了"||part=="不用了")return "stop";
-     pause|=IsPause(part)||part=="等一等"||part=="停一下";
+     pause|=SpokenPauseClause(normalized);
    }
    return pause?"pause":"";
  }
@@ -373,12 +398,18 @@ partial class Dive {
      @"^(?:"+actionVerbs+@"|开|关|打开|进入|选择|输入|搜索|设置|切换|不要|别|不|请|再|先|给我|帮我|我|你|您)");
  }
  // A rescore can leave a low-scoring connector between two clear commands.
+ // A noisy abandoned page can signal an interrupt, never a new target.
+ // The decoder rewrites independently verified corrections before delivery.
+ static bool NoisyHomeRepair(string body){
+   return body.StartsWith("打开主业",StringComparison.Ordinal)&&
+     System.Text.RegularExpressions.Regex.IsMatch(body,@"\A打开主业[，,。]*(?:部队|补电|不对)[，,。]*(?:改成|改为|换成)");
+ }
  // The suffix is a prompt to repeat, never a replacement transcript or action.
  static string RetryNavigation(string text){
    if(String.IsNullOrEmpty(text)||text.Length>32||
       !(text.Contains("改成")||text.Contains("改为")||text.Contains("换成")))return null;
    const string step=@"(?:请)?(?:帮我)?(?:(?:打开|进入|选择)(?:设置|帮助|主页|首页|下一页|上一页)|向[上下]滚动)";
-   var m=System.Text.RegularExpressions.Regex.Match(text,@"\A"+step+@"(?:不对|部队|补电|说错了|算了)(?:改成|改为|换成)("+step+@")\z");
+   var m=System.Text.RegularExpressions.Regex.Match(text,@"\A(?:"+step+@"|打开主业)(?:不对|部队|补电|说错了|算了)(?:改成|改为|换成)("+step+@")\z");
    return m.Success?m.Groups[1].Value:null;
  }
  // Even a high word score does not establish whether an unknown opening
@@ -397,7 +428,7 @@ partial class Dive {
  internal static bool UnclearSpeech(string text,double confidence){
    if(SpokenControl(text)!=""||text=="静音"||text=="关闭麦克风")return false;
    if(String.IsNullOrWhiteSpace(text))return true;
-   if(AmbiguousRepairPrefix(text))return true;
+   if(AmbiguousRepairPrefix(text)||text.Contains("业")&&NoisyHomeRepair(SpeechRequestBody(Normal(text))))return true;
    int appChanges;
    if(AppQuery.Revision(text,out appChanges)!=null)return !(confidence>=.70&&confidence<=1);
    if(TextEdit.Intent(text)||BrowserIntent(text)||BrowserFragment(text)||AppQuery.First(text)!=null)return !(confidence>=.70&&confidence<=1);
@@ -1445,7 +1476,7 @@ partial class Dive {
        // Keep decoding control words and corrections. Never launch old
        // partials or submit an outdated command while the queue drains.
        if((delayed||engine.CatchingUp||backlogEpoch!=engine.BacklogEpoch||Offline.Late(posted,ticks()))&&
-          (!urgent||final&&!engine.Immediate(text))){
+          (!urgent||final&&!interrupt)){
          if(final)rejectDelayed(stamp);
          return;
        }

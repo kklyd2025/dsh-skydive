@@ -10,7 +10,7 @@ partial class Dive {
    var b=new Shared{handle=new IntPtr(804),process=82,name="编辑器"};
    Func<IntPtr,Shared> lookup=h=>h==a.handle?CopyWindow(a):h==b.handle?CopyWindow(b):null;
    foreach(var change in new[]{"stable","earlier edit","erased","retired","expired mark","route","scope","history","timeout",
-       "changed focus","reuse","new wait","new transfer","speech",
+       "changed focus","reuse","late reuse","late focus","new wait","new transfer","speech",
        "before replacement","before runtime","before lifetime","after replacement","after runtime","after lifetime"}){
      string phase=change.Split(' ')[0];
      shared.Clear();shared.Add(CopyWindow(a));shared.Add(CopyWindow(b));
@@ -56,9 +56,10 @@ partial class Dive {
      trail.Arrive(a,a.handle,()=>owner.ReadyToResume(wait,lookup,()=>a.handle,attempt));
      // Simulate the local Select side effects without touching the desktop.
      target=a.handle;pid=a.process;speechEpoch++;steps.Add("切换到 "+a.name);
+     int samples=0,fronts=0;
      bool advanced=owner.AdvanceOnce(wait,attempt,h=>{
        var current=lookup(h);
-       if(change=="reuse")current.process++;
+       if(change=="reuse"||change=="late reuse"&&++samples==2)current.process++;
        return current;
      },()=>{
        if(change=="route")route[3]="打开设置";
@@ -69,7 +70,7 @@ partial class Dive {
        if(phase=="after")invalidate();
        if(change=="new transfer")afterTransfer=true;
        if(change=="speech")speechEpoch++;
-       return change=="changed focus"?b.handle:a.handle;
+       return change=="changed focus"||change=="late focus"&&++fronts==2?b.handle:a.handle;
      });
      if(advanced!=(change=="stable")||leg!=2||steps.Count!=2)
        throw new Exception("manual route advanced unexpectedly: "+change);
@@ -149,6 +150,27 @@ partial class Dive {
      focusUntil=DateTime.UtcNow.AddSeconds(60);
      return focusWait=new FocusWait(Environment.TickCount);
    };
+   foreach(string change in new[]{"closed","process","title","takeover","speech","input","stable"}){
+     var sample=begin();
+     var live=CopyWindow(b);
+     int fronts=0;
+     var result=sample.CheckFocus(h=>live,()=>{
+       fronts++;
+       if(fronts==1){
+         if(change=="closed")live=null;
+         if(change=="process")live.process++;
+         if(change=="title")live.name="其他草稿";
+       }else{
+         if(change=="speech")speechEpoch++;
+         if(change=="input")input.Text="用户草稿";
+         if(change=="takeover")return a.handle;
+       }
+       return b.handle;
+     });
+     if((result==FocusResult.Arrived)!=(change=="stable"))throw new Exception("focus handoff "+change+" "+result);
+     input.Clear();
+   }
+   Console.WriteLine("PASS 7 focus handoff samples, late close, reuse, rename, takeover, speech, edits and stable");
    var wait=begin();
    if(wait.CheckFocus(lookup,()=>a.handle)!=FocusResult.Waiting||
       wait.CheckFocus(lookup,()=>b.handle)!=FocusResult.Arrived)
@@ -199,6 +221,30 @@ partial class Dive {
    if(owner.ReadyToResume(wait,lookup,()=>{shared.Reverse();return b.handle;}))
      throw new Exception("manual route accepted changed sharing during final lookup");
    routeFocus=null;focusWait=null;waitingFocus=null;focusTail=null;busy=paused=false;
+   foreach(string change in new[]{"closed","reuse","rename","scope","target","focus","edit","speech","stable"}){
+     var staged=new FocusAttempt();
+     seq++;speechEpoch++;target=b.handle;pid=b.process;pinned=false;
+     shared.Clear();shared.Add(CopyWindow(b));
+     input.Text="向下滚动";
+     int reads=0;
+     bool accepted=staged.StagedFor(b,"向下滚动",h=>{
+       var live=lookup(h);
+       if(++reads==2){
+         if(change=="closed")return null;
+         if(change=="reuse")live.process++;
+         if(change=="rename")live.name="另一份草稿";
+         if(change=="scope")shared.Add(a);
+         if(change=="target")target=a.handle;
+         if(change=="edit")input.Text="保留输入";
+         if(change=="speech")speechEpoch++;
+       }
+       return live;
+     },()=>change=="focus"&&reads==2?a.handle:b.handle);
+     if(accepted!=(change=="stable")||input.Text!=(change=="edit"?"保留输入":"向下滚动"))
+       throw new Exception("staged handoff "+change);
+     input.Clear();
+   }
+   Console.WriteLine("PASS 9 staged handoff samples, preserved input and exact destination required");
    var resumed=new FocusAttempt();
    seq++;speechEpoch++;
    if(!resumed.Released())throw new Exception("stable remainder handoff refused");

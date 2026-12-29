@@ -52,6 +52,9 @@ partial class Dive {
      return request==requestGeneration&&edits==inputChanges&&restricted==pinned&&task==command&&
        (source==null||target==source.handle&&pid==source.process)&&InScope(source)&&InScope(recipient);
    }
+   // A nested provider callback may revoke the preview while an outer
+   // check is suspended. Never call a provider again just to read this.
+   internal bool Intact{get{return !revoked&&Local();}}
    internal bool Current(){return Current(false);}
    internal bool Current(bool resolveRecipient){
      // A newly ambiguous title or a replaced window invalidates this
@@ -108,7 +111,7 @@ partial class Dive {
    }
    internal string label;
    internal bool Dispatch(){
-     if(dispatched||siteLost)return false;
+     if(dispatched||siteLost||binding!=null&&(binding!=fileWindows||!binding.Intact))return false;
      dispatched=true;return true;
    }
    internal int created=Environment.TickCount;
@@ -138,7 +141,7 @@ partial class Dive {
    }
    internal bool Local(int now){
      return !dispatched&&!siteLost&&unchecked((uint)(now-created))<60000&&request==requestGeneration&&edits==inputChanges&&fixedScope==pinned&&
-       (binding==null||binding==fileWindows)&&(results==null||results.Current())&&(unchanged==null||unchanged());
+       (binding==null||binding==fileWindows&&binding.Intact)&&(results==null||results.Current())&&(unchanged==null||unchanged());
    }
    internal bool Current(int now){
      return Local(now)&&(binding==null||binding.Current()&&Local(Environment.TickCount));
@@ -525,11 +528,13 @@ partial class Dive {
  // No more provider calls between the final local guard and dispatch.
  static bool DropStillApproved(Transfer job,int token,uint stamp,Func<uint,bool> inputCheck=null,Func<IntPtr,Rect> bounds=null,
     Func<Transfer,DropEndpoint> readEndpoint=null){
-   if(!DropOwned(job,token)||job.binding!=null&&!job.binding.Current())return false;
+   if(!DropOwned(job,token)||job.binding!=null&&(!job.binding.Current()||!DropOwned(job,token)))return false;
    if(job.pickup.HasValue)CheckPickup(job.pickup.Value,(bounds??Bounds)(job.source));
    // Source checks can pump messages. Recheck the receiver afterwards,
    // before the final input stamp and local cancellation guards.
-   if(job.endpoint!=null&&!job.CheckEndpoint((readEndpoint??ReadDropEndpoint)(job)))return false;
+   if(job.endpoint!=null){
+     if(!DropOwned(job,token)||!job.CheckEndpoint((readEndpoint??ReadDropEndpoint)(job))||!DropOwned(job,token))return false;
+   }
    return (inputCheck??DropInput)(stamp)&&DropOwned(job,token);
  }
  static bool ApproveDrop(Transfer job,Reply prompt,bool manual,bool shown){

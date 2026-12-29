@@ -1,5 +1,5 @@
-﻿param([string]$Log='controls-0835.log',[switch]$Repair,[switch]$Dispatch,[switch]$Stress,[switch]$CheckSeek,
-      [ValidateSet('Preferences','Download','Dispatch','Repair','Stress','VoiceSoak','VoiceSoakRaw','VoiceSoakParsed','VoiceSoakPacedRaw','VoiceSoakMeter','VoiceStartup','VoiceStartupCold','VoiceRestart','VoiceThreads','PrivateDesktop','NativeTransfer','AudioBuffers','CheckSeek','Routes','WindowBinding','WindowFocus','WindowSpeech','SpeechBoundary','SpeechCost','Drag','DragTiming','Slider','ControlActions','Drop','FileOrder','Interrupt','Hints','StopTail','Onset','Writes','Confidence','MicFragments','MicResults','ControlTrace','RevisionTrace','RejectedStop','CaptureGap','ArchiveRecovery','Grid','Regression','Browser','WebSearch','Applications','Handoff','ActionReview','LiveObservation','Draft','Editing','TableWrite','TableQuery','QuoteParse','QuoteFlow','StopQueue','DecoderGuard','HostGuard','ReadGuard','StreamGuard','LocalSpeech','CaptureGuard','WindowRecovery','DragGuard','OrderRecovery','SearchFollow','SpokenRepair','VoiceCache','SettingsGuard','VoicePublish','WordGuard','DisplayPath','CursorGuard')][string]$Only,
+param([string]$Log='controls-0835.log',[switch]$Repair,[switch]$Dispatch,[switch]$Stress,[switch]$CheckSeek,
+      [ValidateSet('Preferences','Download','Dispatch','Repair','Stress','VoiceSoak','VoiceSoakRaw','VoiceSoakParsed','VoiceSoakPacedRaw','VoiceSoakMeter','VoiceStartup','VoiceStartupCold','VoiceRestart','VoiceThreads','PrivateDesktop','NativeTransfer','AudioBuffers','CheckSeek','Routes','WindowBinding','WindowFocus','WindowSpeech','SpeechBoundary','SpeechCost','Drag','PixelTravel','DragTiming','Slider','ControlActions','Drop','FileOrder','Interrupt','Hints','StopTail','Onset','Writes','Confidence','MicFragments','MicResults','ControlTrace','RevisionTrace','RejectedStop','CaptureGap','ArchiveRecovery','Grid','Regression','Browser','WebSearch','Applications','Handoff','ActionReview','LiveObservation','Draft','Editing','TableWrite','TableQuery','QuoteParse','QuoteFlow','StopQueue','DecoderGuard','HostGuard','ReadGuard','StreamGuard','LocalSpeech','CaptureGuard','WindowRecovery','DragGuard','OrderRecovery','SearchFollow','SpokenRepair','VoiceCache','SettingsGuard','VoicePublish','WordGuard','DisplayPath','CursorGuard')][string]$Only,
       [ValidatePattern('^[A-F0-9]{64}$')][string]$BuildHash,[switch]$WebReplay)
 $ErrorActionPreference='Stop'
 if($WebReplay -and !$BuildHash){throw 'Web replay requires its assembly hash'}
@@ -181,6 +181,10 @@ if($Only -eq 'Slider'){
 }
 if($Only -eq 'DragTiming'){
  $asm.GetType('Dive').GetMethod('CheckDragTiming').Invoke($null,@())
+ return
+}
+if($Only -eq 'PixelTravel'){
+ $asm.GetType('Dive').GetMethod('CheckPixelTravel').Invoke($null,@())
  return
 }
 if($Only -eq 'Drag'){

@@ -218,6 +218,17 @@ partial class Dive {
    object p;
    return x.element!=null&&x.element.TryGetCurrentPattern(SelectionItemPattern.Pattern,out p)&&((SelectionItemPattern)p).Current.IsSelected;
  }
+ // UI Automation roles are provider supplied. A tab can be an action.
+ static bool AutomaticTabLabel(Item item){
+   if(String.IsNullOrEmpty(item.name)||(item.originalName??item.name)!=item.name)return false;
+   string key;
+   try{key=item.name.Normalize(System.Text.NormalizationForm.FormKC);}
+   catch(ArgumentException){return false;}
+   key=System.Text.RegularExpressions.Regex.Replace(key,@"[\s\p{C}\p{P}\p{S}\p{M}]","");
+   return key.Length>=2&&!System.Text.RegularExpressions.Regex.IsMatch(key,
+     @"发放|发送|提交|删除|移除|清空|付款|支付|购买|下单|转账|授权|允许|确认|同意|分享|发布|上传|下载|保存|安装|执行|运行|退出|注销|关机|重启|發送|刪除|轉帳|購買|確認|發佈|send|submit|delete|remove|erase|clear|pay|purchase|checkout|buy|transfer|authorize|allow|confirm|approve|share|publish|upload|download|save|install|execute|^run$|logout|shutdown|restart",
+     System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+ }
  static Reply Navigation(string clause,List<Item> options){
    if(RefersToMark(clause))return null;
    foreach(string prefix in new[]{"切换到","打开","选择","点击","切到","进入"}){
@@ -229,7 +240,7 @@ partial class Dive {
      }
      if(label.Length<2)return null;
      var match=UniqueNavigationTarget(options,label);
-     if(match!=null&&match.kind=="TabItem"&&Normal(match.name)==label)
+     if(match!=null&&match.kind=="TabItem"&&Normal(match.name)==label&&AutomaticTabLabel(match))
        return new Reply{action="click",id=match.id,message="切换到 "+label};
    }
    return null;

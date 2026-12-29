@@ -69,6 +69,26 @@ function Write-RepairBytes([string]$Path,[byte[]]$Bytes){
   throw
  }finally{$stream.Dispose()}
 }
+# This is a read-only marker inventory, not permission to resume. Every
+# modifying command still verifies its journal, archive and member bytes.
+function Get-RepairMarker {
+ if([IO.Path]::Exists((Join-Path $root '.skydive-repair.lock'))){return 'Locked'}
+ if(![IO.Path]::Exists($state)){return 'None'}
+ Assert-RepairDirectory $state
+ $markers=@()
+ $any=$false
+ foreach($entry in [IO.Directory]::EnumerateFileSystemEntries($state)){
+  $any=$true
+  if($entry -cin @($journal,$done,$undo,$finalizing)){
+   if(([IO.File]::GetAttributes($entry) -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))){return 'Unknown'}
+   $markers+=[IO.Path]::GetFileName($entry)
+  }
+ }
+ if($markers.Count -gt 1){return 'Ambiguous'}
+ if($markers.Count -eq 1){return $markers[0]}
+ if($any){return 'Unknown'}
+ return 'None'
+}
 function Get-RepairReport([string]$Mode,[string[]]$Changed){
  [pscustomobject]@{Mode=$Mode;Version=$package.Version;Changed=[string[]]@($Changed);State=$state}
 }
@@ -112,7 +132,7 @@ function Assert-FinalizeContents([string]$Marker,[string[]]$Remaining){
 }
 function Initialize-RepairHandles {
  if('Skydive.RepairBackup' -as [type]){return}
- # Only verified recovery files need delete access. Never close a checked
+ # Probe replacement rights on live files too. Never close a checked
  # backup, then delete whatever happens to be at the same path.
  Add-Type -TypeDefinition @'
 using System;
@@ -154,12 +174,12 @@ namespace Skydive {
 }
 '@
 }
-function Assert-RepairSource([string]$Path){
- # File.Replace can copy named streams into the new file and its backup.
- # Refuse such sources before creating a transaction we cannot roll back.
- $source=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
- try{[Skydive.RepairBackup]::Verify($source.SafeFileHandle)}
- finally{$source.Dispose()}
+function Assert-RepairSource([string]$Path,[string]$Digest){
+ # Hashing alone accepts readers which prevent Replace. Probe delete
+ # access without deleting, and bind the checked handle to the old bytes.
+ try{$probe=Open-RepairMember $Path $Digest None}
+ catch{throw "Cannot replace $Path. Check file use, permissions and content. $($_.Exception.GetBaseException().Message)"}
+ $probe.Dispose()
 }
 function Open-RepairMember([string]$Path,[string]$Digest,[IO.FileShare]$Share){
  $item=Get-Item -LiteralPath $Path -Force
@@ -197,7 +217,7 @@ function Assert-RecoveryLayout([string]$Marker,[string]$Digest,[string[]]$Change
    }
    if($before[$name] -cne '-'){$expected.Add($paths.Old,$before[$name])}
   }else{
-   if(!$Rollback -and $before[$name] -cne '-'){Assert-RepairSource $paths.Live}
+   if(!$Rollback -and $before[$name] -cne '-'){Assert-RepairSource $paths.Live $before[$name]}
    if([IO.File]::Exists($paths.New)){$expected.Add($paths.New,$wanted[$name])}
   }
  }
@@ -313,7 +333,11 @@ try{
   }
  }
  $diff=@($names | Where-Object {$observed[$_] -cne $wanted[$_]})
- if(!$Repair -and !$Rollback -and !$Finalize){return Get-RepairReport 'Inspect' $diff}
+ if(!$Repair -and !$Rollback -and !$Finalize){
+  $report=Get-RepairReport 'Inspect' $diff
+  $report | Add-Member -NotePropertyName RecoveryMarker -NotePropertyValue (Get-RepairMarker)
+  return $report
+ }
  if([IO.Path]::Exists($state)){Assert-RepairDirectory $state}
  $records=@($journal,$done,$undo,$finalizing | Where-Object {(Get-RepairDigest $_) -ne '-'})
  if($records.Count -gt 1){throw 'Ambiguous repair journal'}
@@ -343,7 +367,7 @@ try{
   Assert-RepairSpace ($required+$recordBytes.LongLength)
   Initialize-RepairHandles
   foreach($name in $diff){
-   if($before[$name] -cne '-'){Assert-RepairSource (Join-Path $root $name)}
+   if($before[$name] -cne '-'){Assert-RepairSource (Join-Path $root $name) $before[$name]}
   }
   if($missingLocale){
    # This is the only nested package directory. Restore it only for a
@@ -395,7 +419,7 @@ try{
   $recordDigest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($recordBytes))
  }
  if($Finalize){
-  if($diff.Count){throw 'All eight installed files must match the verified archive before finalization.'}
+  if($diff.Count){throw 'All installed package files must match the verified archive before finalization.'}
   Complete-Repair $record $recordDigest $changes
   return Get-RepairReport 'Finalize' $changes
  }

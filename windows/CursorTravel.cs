@@ -146,7 +146,7 @@ partial class Dive {
    TaskCompletionSource<bool> arrival;
    CancellationTokenSource handoff;
    Task waitingForArrival;
-   bool done,retired,drawing;
+   bool done,retired,drawing,checkingLanding;
    int landedAt;
    POINT? lastPixel;
    double lastTime;
@@ -272,7 +272,9 @@ partial class Dive {
        // The first placement may have to correct the new HWND's DPI.
        // Later frames must start at the preceding verified physical tip.
        mover.Place(next,lastPixel,withinFlight);
-       if(ms>=duration&&!SameDisplay())throw new OperationCanceledException();
+       // The last monitor lookup itself can stall. Do not start a new
+       // handoff budget if the placement deadline has already expired.
+       if(ms>=duration&&(!SameDisplay()||!withinFlight()))throw new OperationCanceledException();
        lastTime=ms;lastPixel=next;
        if(ms>=duration){landedAt=Environment.TickCount;done=true;Detach();Signal(true);}
      }catch{Cancel();throw;}
@@ -285,9 +287,20 @@ partial class Dive {
      if(!done){
        try{Advance(now);}catch(OperationCanceledException){return false;}
      }
-     try{if(done&&SameDisplay()&&mover.At(goal)&&SameDisplay())return true;}
+     // A preview may wait indefinitely for the user. Once a check starts,
+     // both monitor reads and the hotspot sample share one deadline.
+     // If a provider pumps a second check, neither can authorize a move.
+     if(checkingLanding){Cancel();return false;}
+     checkingLanding=true;
+     int started=Environment.TickCount;
+     try{
+       if(done&&SameDisplay()&&TimelyLanding(started,Environment.TickCount)&&
+          mover.At(goal)&&!retired&&TimelyLanding(started,Environment.TickCount)&&
+          SameDisplay()&&TimelyLanding(started,Environment.TickCount))return true;
+     }
      catch(OperationCanceledException){}
      catch{Cancel();throw;}
+     finally{checkingLanding=false;}
      Cancel();return false;
    }
    internal bool Arrived(POINT goal){
