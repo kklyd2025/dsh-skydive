@@ -1,4 +1,4 @@
-import {connect} from './index.js'
+import {connect} from '../../index.js'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {readFileSync,existsSync} from 'node:fs'
@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 
 // Only the isolated checks below are allowed here. No provider or credentials.
+const projectRoot=new URL('../../',import.meta.url)
 const suites={
   handoff:[['--verify-note','--note-focus','--note-handoff'],['note changed selection blocked','note source exact','note cancel verified','note handoff paused after one write','note handoff observed real foreground','note unsaved foreground verified','note append verified mouse clipboard disk unchanged','note undo restored']],
   notefocus:[['--verify-note','--note-focus'],['note changed selection blocked','note dispatched=True destination exact=True','note source exact','note cancel verified','note unsaved foreground verified','note append verified mouse clipboard disk unchanged','note undo restored']],
@@ -35,7 +36,7 @@ if(stopCheck){
   requested.shift()
   assert.ok(requested.length&&requested.every(name=>['marks','midstop'].includes(name)))
 }
-const log=new URL(stopCheck?'test-output/stop-check/diagnostic.log':'diagnostic.log',import.meta.url)
+const log=new URL(stopCheck?'test-output/stop-check/diagnostic.log':'diagnostic.log',projectRoot)
 for(const name of requested.length?requested:Object.keys(suites).filter(k=>!['follow','ole','note','notefocus','handoff'].includes(k))){
   assert.ok(Object.hasOwn(suites,name),'unknown suite')
   const [args,expected]=suites[name]
@@ -51,7 +52,7 @@ for(const name of requested.length?requested:Object.keys(suites).filter(k=>!['fo
   }}:{}
   connect({llm,effect:f=>dispose=f(),webServer:{register:()=>()=>{}}},{tray:true},path=>{
     if(stopCheck){
-      path=fileURLToPath(new URL('.scratch/stop-check/Skydive.exe',import.meta.url))
+      path=fileURLToPath(new URL('.scratch/stop-check/Skydive.exe',projectRoot))
       console.log('diagnostic sha256='+createHash('sha256').update(readFileSync(path)).digest('hex'))
     }
     child=spawn(path,['--tray',...(['chain','follow','unfixed','interrupt','selection','layout','drag','marks','scroll','repeated','midstop','slow','note','notefocus','handoff'].includes(name)?[]:['--verify-live']),...args,...(name==='handoff'&&process.env.DSH_MANUAL_FOCUS==='1'?['--manual-focus']:[])],{windowsHide:true})

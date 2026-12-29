@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 
 const pid=Number(process.argv[2])
 assert.ok(Number.isSafeInteger(pid)&&pid>0)
-const here=fileURLToPath(new URL('.',import.meta.url))
+const here=fileURLToPath(new URL('../',import.meta.url))
 mkdirSync(join(here,'archive','media'),{recursive:true})
 mkdirSync(join(here,'test-output','host'),{recursive:true})
 const cwd=join(here,'.scratch','film-'+pid)

@@ -267,10 +267,6 @@ function Complete-Repair([string]$Marker,[string]$Digest,[string[]]$Changed){
  }finally{foreach($handle in $held){$handle.Dispose()}}
 }
 Assert-RepairDirectory $root
-if($package.Files.ContainsKey('icon.png')){
- Assert-RepairDirectory (Join-Path $root 'locale')
- $names+=@('icon.png','locale/en.json','locale/zh.json')
-}
 if((Get-RepairDigest (Join-Path $root 'speech-root.txt')) -ne '-'){throw 'Legacy speech path present. Check the selected directory.'}
 $lock=$null
 try{
@@ -304,6 +300,18 @@ try{
   if(!'dsh-skydive-plus'.Equals($pkg.GetProperty('name').GetString()) -or
      !$package.Version.Equals($pkg.GetProperty('version').GetString())){throw 'Installed package or version mismatch'}
  }finally{$installed.Dispose()}
+ # Validate package identity before requiring resources introduced by later versions.
+ $missingLocale=$false
+ if($package.Files.ContainsKey('icon.png')){
+  $localeDir=Join-Path $root 'locale'
+  $missingLocale=![IO.Path]::Exists($localeDir)
+  if(!$missingLocale){Assert-RepairDirectory $localeDir}
+  foreach($name in 'icon.png','locale/en.json','locale/zh.json'){
+   $names+=$name
+   $wanted[$name]=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($package.Files[$name]))
+   $observed[$name]=Get-RepairDigest (Join-Path $root $name)
+  }
+ }
  $diff=@($names | Where-Object {$observed[$_] -cne $wanted[$_]})
  if(!$Repair -and !$Rollback -and !$Finalize){return Get-RepairReport 'Inspect' $diff}
  if([IO.Path]::Exists($state)){Assert-RepairDirectory $state}
@@ -314,6 +322,9 @@ try{
  }
  if(!$records.Count -and [IO.Directory]::Exists($state) -and [IO.Directory]::GetFileSystemEntries($state).Length){
   throw 'Unexpected existing recovery files'
+ }
+ if($missingLocale -and ($records.Count -or !$Repair)){
+  throw 'Missing locale directory during recovery. Preserve the repair state.'
  }
  if($Repair -and $diff.Count -eq 0 -and !$records.Count){
   return Get-RepairReport 'Repair' @()
@@ -333,6 +344,12 @@ try{
   Initialize-RepairHandles
   foreach($name in $diff){
    if($before[$name] -cne '-'){Assert-RepairSource (Join-Path $root $name)}
+  }
+  if($missingLocale){
+   # This is the only nested package directory. Restore it only for a
+   # fresh repair of a verified same-version manifest, never for inspection.
+   [void](New-Item -ItemType Directory -Path $localeDir -ErrorAction Stop)
+   Assert-RepairDirectory $localeDir
   }
   [void][IO.Directory]::CreateDirectory($state)
   Assert-RepairDirectory $state

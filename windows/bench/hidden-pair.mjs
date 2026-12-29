@@ -8,7 +8,8 @@ import {homedir} from 'node:os'
 import {join} from 'node:path'
 import assert from 'node:assert/strict'
 
-const local=fileURLToPath(new URL('Skydive.exe',import.meta.url))
+const projectRoot=new URL('../../',import.meta.url)
+const local=fileURLToPath(new URL('Skydive.exe',projectRoot))
 let exe=local
 if(process.argv.includes('--installed')){
   const root=join(homedir(),'.dsh','plugins','dsh-skydive')
@@ -16,12 +17,12 @@ if(process.argv.includes('--installed')){
   assert.ok(slot,'installed entry missing')
   exe=join(root,slot,'Skydive.exe')
   assert.ok(readFileSync(local).equals(readFileSync(exe)),'installed binary differs')
-  assert.ok(readFileSync(join(root,slot,'Bar.xaml')).equals(readFileSync(new URL('Bar.xaml',import.meta.url))))
+  assert.ok(readFileSync(join(root,slot,'Bar.xaml')).equals(readFileSync(new URL('Bar.xaml',projectRoot))))
   console.log('installed',slot)
 }
 const digest=()=>createHash('sha256').update(readFileSync(exe)).digest('hex')
 const sha=digest()
-const dir=new URL('test-output/',import.meta.url)
+const dir=new URL('test-output/',projectRoot)
 mkdirSync(dir,{recursive:true})
 const start=Date.now()
 const audio=process.argv.includes('--audio')

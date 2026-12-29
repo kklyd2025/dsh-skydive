@@ -1,4 +1,4 @@
-import {connect} from './index.js'
+import {connect} from '../../index.js'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import assert from 'node:assert/strict'
