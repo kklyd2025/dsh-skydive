@@ -11,7 +11,7 @@ import {setImmediate as tick} from 'node:timers/promises'
 const dir=realpathSync(process.argv[2])
 assert.match(relative(realpathSync(resolve('.scratch')),dir).replaceAll('\\','/'),/^cycle-[0-9a-f]{32}\/plugin$/)
 const file=join(dir,'index.js')
-assert.equal(createHash('sha256').update(readFileSync(file)).digest('hex'),'d188423f4d8d7773f8b569b18e87df370754cc83f0f1ea5cbd745941d868bc10')
+assert.equal(createHash('sha256').update(readFileSync(file)).digest('hex'),'a1eff427370c433ada45711ca1ef41bece8bd1c778edff56c415834aae5b65ee')
 const {connect}=await import(pathToFileURL(file))
 let route,dispose,peer,prior,ticket,launches=0,bar=0,stop=0
 const call=op=>route.resource(new Request('http://localhost'+route.path+'?op='+op+'&ticket='+ticket))

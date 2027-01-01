@@ -268,7 +268,7 @@ partial class Dive {
    else if(stillReady!=null&&!stillReady())throw new InvalidOperationException("切换期间窗口已变化，请重新指定");
    if(FilesAfterSwitch())fileHandoff=CopyWindow(destination);
    Select(destination);
-   steps.Add("切换到 "+destination.name);
+   steps.Add("切换到 "+destination.name);Receipt("switch","bound");
  }
  static int switchEdits;
  static void BindSwitchPreview(Reply answer){

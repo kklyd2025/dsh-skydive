@@ -27,6 +27,7 @@ partial class Dive {
  }
  static InputInterval still,grace,escapePair;
  static bool confirmingWrite;
+ static int pointerExcursions,nonMotionInputs;
  static bool Movement(POINT from,POINT to){return from.x!=to.x||from.y!=to.y;}
  static bool BeyondJitter(POINT from,POINT to){
    long dx=(long)from.x-to.x,dy=(long)from.y-to.y;
@@ -43,15 +44,37 @@ partial class Dive {
  static bool MousePressed(){
    return GetAsyncKeyState(1)<0||GetAsyncKeyState(2)<0||GetAsyncKeyState(4)<0||GetAsyncKeyState(5)<0||GetAsyncKeyState(6)<0;
  }
+ // Once public documents have been dispatched, unrelated desktop input
+ // can revoke all follow-up actions without discarding the pending answer.
+ static bool KeepFrozenAnswer(){
+   var read=modelRead;
+   // The post-navigation permit has no selectable links. Its only
+   // input is the original text already dispatched to the reader.
+   bool original=read!=null&&read.boundOriginal&&read.evidenceOnly&&read.confirmedLinks==null;
+   if(read==null||(!original&&(read.confirmedLinks==null||read.confirmedLinks.Length==0))||!read.DocumentOnly()||
+      !read.Current()||!read.Valid(false)||!busy||paused||HostStopPending||pinned||
+      pending!=null||requestedWindows==null||modelView==null||steps.Count!=0||confirmingWrite||
+      activeLookup.continueTask||modelRead!=read)return false;
+   if(!read.displayOnly)HandoffTrace.Mark("source-display-only");
+   read.displayOnly=true;
+   return true;
+ }
  static void SampleInput(){
    uint stamp=LastInput();
    if(stamp==baseline)return;
    POINT pos;
-   if(!GetCursorPos(out pos)||MousePressed()){Pause("检测到鼠标操作");return;}
-   if(Movement(previous,pos)||SamePixelMotion(pos,stamp)){
-     if(BeyondJitter(anchor,pos)){anchor=pos;still.Start(inputClock.ElapsedMilliseconds,450);}
+   if(!GetCursorPos(out pos)||MousePressed()){
+     nonMotionInputs++;
+     if(KeepFrozenAnswer()||RecordLaunchTakeover("pointer")){baseline=stamp;return;}
+     Pause("检测到鼠标操作");return;
+   }
+   bool motion=SamePixelMotion(pos,stamp);
+   if(!motion)nonMotionInputs++;
+   if(Movement(previous,pos)||motion){
+     if(BeyondJitter(anchor,pos)){pointerExcursions++;anchor=pos;still.Start(inputClock.ElapsedMilliseconds,450);}
      previous=pos;
    }else if(!grace.Active(inputClock.ElapsedMilliseconds)){
+     if(KeepFrozenAnswer()||RecordLaunchTakeover("input")){baseline=stamp;return;}
      if(confirmingWrite){Pause("执行前检测到其他输入");return;}
      if(GetForegroundWindow()!=hwnd&&GetForegroundWindow()!=target&&background==null&&target!=IntPtr.Zero){Pause("当前应用已改变");return;}
      still.Start(inputClock.ElapsedMilliseconds,700);

@@ -1,6 +1,6 @@
 # Skydive Windows 开发与验证
 
-Windows x64 候选版为 0.8.35-rc.5。npm 的 next 标签指向此版本，latest 保留 0.8.34。
+Windows x64 候选版为 0.8.35-rc.97。候选发布渠道为 npm next，正式版 latest 保留 0.8.34。
 
 ## 目录
 
@@ -9,7 +9,13 @@ Windows x64 候选版为 0.8.35-rc.5。npm 的 next 标签指向此版本，late
 - [测试脚本](../windows/bench/) 从仓库根目录调用。[历史验收记录](../ACCEPTANCE.md) 涉及旧版，部分截图和日志仅在本地保存。
 - [报告工具](../reports/) 包含演示素材导出脚本。
 
-## 候选版验证范围
+## rc.97 验证范围
+
+本轮改进了原文页签交接、证据复核和公开查询确认。地理信息仅使用授权的本机信息及公开页面。城市索引由 [GeoNames](https://www.geonames.org/) 的 cities15000 数据筛选并降低坐标精度，遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
+
+26 组定向回放、8 个模拟桌面场景、隐藏浮窗输入和独立确认检查已通过。rc.97 的桌面默认模型、真实前台、真人语音和长期运行仍需单独验收。
+
+## 历史版本验证范围
 
 [隔离升级测试](../windows/bench/candidate-cycle.ps1) 覆盖从 0.8.34 和 0.8.35-rc.2 升级到 rc.5 后回滚，检查旧版 8 个文件和新版 11 个文件。已验证 [离线修复](../windows/repair-plus.ps1) 拒绝错误版本，以及语言目录缺失后的恢复、撤销和再次修复。
 

@@ -162,7 +162,7 @@ partial class Dive {
      navigating=null;
      confirmingWrite=false;
      string outcome="已核对 · "+goalNames[reply.action]+"「"+item.name+"」";
-     steps.Add(outcome);
+     steps.Add(outcome);Receipt(reply.action,"verified",AgentRunning?AgentTask.Anchor(item,view):null);
      if(leg<route.Length){FinishLeg(outcome);return;}
      if(!reply.fromModel){End(outcome);return;}
      status.Text=outcome;

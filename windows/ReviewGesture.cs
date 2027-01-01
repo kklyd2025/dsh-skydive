@@ -57,7 +57,8 @@ partial class Dive {
        a.validBrowser==browser&&a.launchLive==launch&&
        a.search==search&&a.previewFill==fill&&a.previewRange==range&&a.requiresPointer==pointer&&a.localBrowser==local;
    }
-   Func<bool> Capture(){
+   Func<bool> Capture(){return CaptureFor(button);}
+   internal static Func<bool> CaptureFor(Button button){
      var source=listener;
      var voice=new SpeechSource(source);
      int audio=source==null?0:source.InputEpoch;
@@ -93,6 +94,7 @@ partial class Dive {
      if(held!=null&&held.key==key&&!held.releasing){held.current=null;Release(key);}
    }
    internal void Invoke(){
+     if(confirmOnRelease)HandoffTrace.Mark("review-click");
      if(confirmOnRelease&&held!=null&&held.key==Key.Enter)return;
      var press=held;held=null;
      if(press!=null){
@@ -105,7 +107,7 @@ partial class Dive {
      use();
    }
    internal void Bind(){
-     button.PreviewMouseLeftButtonDown+=(s,e)=>Begin(Key.None);
+     button.PreviewMouseLeftButtonDown+=(s,e)=>{if(confirmOnRelease)HandoffTrace.Mark("review-down");Begin(Key.None);};
      button.PreviewMouseLeftButtonUp+=(s,e)=>Release(Key.None);
      button.LostMouseCapture+=(s,e)=>Lost(Key.None);
      button.PreviewKeyDown+=(s,e)=>{

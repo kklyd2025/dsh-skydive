@@ -116,7 +116,7 @@ function fixture(t,firstEvent='spawn',service,attachments,pipeOptions){
     queueMicrotask(()=>peer.emit(event,...(event==='error'?[Error('mock startup failure')]:[])))
     return peer
   }
-  connect({llm:service===undefined?llm:service,attachments,effect:fn=>dispose=fn(),webServer:{register:r=>{route=r;return ()=>{}}}}, {},launch)
+  connect({agentDefaultModel:{currentSelection:()=>({provider:'fixture',model:'text'})},llm:service===undefined?llm:service,attachments,effect:fn=>dispose=fn(),webServer:{register:r=>{route=r;return ()=>{}}}}, {},launch)
   async function request(op){
     return route.resource(new Request('http://localhost'+route.path+'?op='+op+'&ticket='+(ticket??'')))
   }

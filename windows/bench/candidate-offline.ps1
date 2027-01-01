@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $bytes=[IO.File]::ReadAllBytes($Binary)
 $sha=[Security.Cryptography.SHA256]::Create()
 try{$digest=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')}finally{$sha.Dispose()}
-if($digest -cne '58C9251F4355379D1F5289B30C5ADF7AAD18AC41E1897F23B577B29BC8213360'){throw 'Unexpected candidate binary'}
+if($digest -cne '14AA1DD7C054F94DCBADFAAC360393A6BCA6B2B62504BD1FAAD9CBAD8FE5D4E0'){throw 'Unexpected candidate binary'}
 $asm=[Reflection.Assembly]::Load($bytes)
 $dive=$asm.GetType('Dive',$true)
 $static=[Reflection.BindingFlags]'NonPublic,Static'

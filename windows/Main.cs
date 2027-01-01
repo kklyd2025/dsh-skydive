@@ -13,6 +13,45 @@ using System.Windows.Threading;
 using Forms=System.Windows.Forms;
 
 partial class Dive {
+ // Optional local diagnostic for this dev launch only. No query, title,
+ // command, exception message, pixels or page text. Never overwrite a file.
+ static class HandoffTrace {
+   static StreamWriter output;
+   static int remaining=192;
+   internal static void Start(Application app){
+     const string variable="DSH_SKYDIVE_HANDOFF_REPORT";
+     var file=Environment.GetEnvironmentVariable(variable);
+     if(String.IsNullOrEmpty(file))return;
+     Environment.SetEnvironmentVariable(variable,null);
+     try{
+       if(!Path.IsPathRooted(file)||Path.GetFileName(Path.GetDirectoryName(file))!="test-output"||
+          !System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(file),@"\Askydive-handoff-[a-z0-9-]{1,40}\.log\z"))return;
+       output=new StreamWriter(new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.Read));
+       output.AutoFlush=true;
+       app.DispatcherUnhandledException+=(s,e)=>Failure(e.Exception);
+       AppDomain.CurrentDomain.UnhandledException+=(s,e)=>Failure(e.ExceptionObject as Exception);
+       AppDomain.CurrentDomain.ProcessExit+=(s,e)=>Mark("process-exit");
+       Mark("started");
+     }catch(Exception){}
+   }
+   internal static void Failure(Exception error){
+     try{
+       if(error==null)return;
+       Mark("fault "+error.GetType().Name+" "+error.HResult);
+       var frames=new System.Diagnostics.StackTrace(error,false).GetFrames();
+       if(frames==null)return;
+       foreach(var frame in frames.Take(24)){
+         var method=frame.GetMethod();
+         if(method!=null&&method.Module.Assembly==typeof(Dive).Assembly)
+           Mark("frame "+method.DeclaringType.Name+"."+method.Name);
+       }
+     }catch(Exception){}
+   }
+   internal static void Mark(string stage){
+     if(output==null)return;
+     try{lock(output){if(remaining-->0)output.WriteLine(DateTime.UtcNow.ToString("O")+" "+stage);}}catch(Exception){}
+   }
+ }
  static IntPtr hwnd;
  static Forms.NotifyIcon tray;
  static System.Drawing.Icon trayIcon;
@@ -44,7 +83,10 @@ partial class Dive {
  static ComboBox Combo(string n){return (ComboBox)bar.FindName(n);}
  static bool Check(string n){return ((CheckBox)bar.FindName(n)).IsChecked==true;}
  static void Panel(string n,bool yes){((FrameworkElement)bar.FindName(n)).Visibility=yes?Visibility.Visible:Visibility.Collapsed;}
- static string Scope(){return new[]{"发送控件名称","发送控件名称和本机识别的文字","截图将存入 DSH 并发送给模型"}[Combo("vision").SelectedIndex];}
+ static bool WatchPixels(){
+   return bar!=null&&bar.Dispatcher.CheckAccess()&&Combo("vision").SelectedIndex>0&&Check("watchPixels");
+ }
+ static string Scope(){return new[]{"发送控件名称","发送控件名称和本机识别的文字","截图将存入 DSH 并发送给模型"}[Combo("vision").SelectedIndex]+(WatchPixels()?" · 本机核对画面变化":"");}
  [DllImport("user32")]static extern bool UnregisterHotKey(IntPtr h,int id);
  static int activeHot=-1;
  static bool stopHot;
@@ -112,7 +154,7 @@ partial class Dive {
    return true;
  }
  static void Reset(){
-   Stop();Mute();undoLayout=null;shared.Clear();target=IntPtr.Zero;last="";task="";steps.Clear();view=null;input.Clear();
+   recentArea=null;Stop();Mute();undoLayout=null;shared.Clear();target=IntPtr.Zero;last="";task="";steps.Clear();view=null;input.Clear();
    pinned=false;recent=IntPtr.Zero;choose.Content="跟随当前应用 ▾";choose.ToolTip=null;status.Text="对话和共享已清空";
  }
  static void LoadOptions(){
@@ -125,6 +167,34 @@ partial class Dive {
    ((CheckBox)bar.FindName("read")).IsChecked=opt.read;
    ((CheckBox)bar.FindName("voiceDraft")).IsChecked=opt.voiceDraft;
    ((TextBox)bar.FindName("custom")).Text=opt.custom??"";
+ }
+ // A prepared submission is explicit, single-use, and bound to the
+ // editor revision. TextChanged alone must never dispatch a command.
+ static async System.Threading.Tasks.Task<bool> SubmitPrepared(string expected){
+   if(String.IsNullOrWhiteSpace(expected)||input.Text!=expected||busy||dismissing||
+      filming||Shown("options")||Shown("controls")||!bar.IsVisible)return false;
+   int edit=inputChanges,turn=seq,generation=requestGeneration;
+   var valid=ReviewGesture.CaptureFor(send);
+   if(valid==null)return false;
+   await bar.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ContextIdle);
+   if(edit!=inputChanges||seq!=turn||generation!=requestGeneration||input.Text!=expected||
+      !bar.IsVisible||!send.IsVisible||!valid()||busy||dismissing||filming)return false;
+   SubmitInput();
+   return input.Text.Length==0&&requestGeneration!=generation&&seq!=turn;
+ }
+ static async void SendDraft(){
+   // Editing a paused task and saving settings have separate confirmation
+   // semantics. They must remain synchronous with the original gesture.
+   if(busy||Shown("options")||Shown("controls")){SubmitInput();return;}
+   try{
+     bool submitted=await SubmitPrepared(input.Text);
+     HandoffTrace.Mark(submitted?"submit-accepted":"submit-superseded");
+   }catch(Exception ex){HandoffTrace.Failure(ex);}
+ }
+ static void SubmitInput(){
+   if(filming||dismissing||String.IsNullOrWhiteSpace(input.Text)){HandoffTrace.Mark("submit-ignored");return;}
+   HandoffTrace.Mark("submit-input");
+   Submit();
  }
  static void Init(){
    Motion();
@@ -139,7 +209,9 @@ partial class Dive {
    };
    var editHeard=bar.FindName("editHeard") as Button;
    if(editHeard!=null)new ReviewGesture(editHeard,EditHeard).Bind();
-   new ReviewGesture(send,()=>Submit()).Bind();choose.Click+=delegate{Pick();};
+   send.PreviewMouseLeftButtonDown+=delegate{HandoffTrace.Mark("send-down");};
+   send.Click+=delegate{HandoffTrace.Mark("send-click");};
+   new ReviewGesture(send,SendDraft).Bind();choose.Click+=delegate{Pick();};
    Btn("stop").Click+=delegate{Stop();};Btn("close").Click+=delegate{Toggle();};
    Btn("mic").Click+=delegate{MicClick();};Btn("reset").Click+=delegate{Reset();};
    new ReviewGesture(Btn("approve"),()=>Confirm(true),confirmOnRelease:true).Bind();Btn("reject").Click+=delegate{Stop();};
@@ -156,17 +228,53 @@ partial class Dive {
      if(guideWindow!=null&&e.Key==Key.Escape){e.Handled=true;CloseGuide(true);return;}
      if(busy&&!paused&&input.IsFocused&&e.Key!=Key.Enter&&e.Key!=Key.Escape&&!(e.Key==Key.D&&Keyboard.Modifiers==ModifierKeys.Control)&&e.Key!=Key.LeftCtrl&&e.Key!=Key.RightCtrl)Pause("正在输入新指令");
      if(e.Key==Key.Escape){e.Handled=true;if(busy||CanStopSpeech())Stop();else if(Shown("options"))Panel("options",false);else DismissBar();}
-     if(e.Key==Key.Enter&&input.IsFocused){e.Handled=true;Submit();}
+     if(e.Key==Key.Enter){
+       HandoffTrace.Mark("enter-received");
+       // Keyboard focus can sit on the editor host after UI Automation
+       // sets a value. Never redirect Enter from a confirmation or settings.
+       bool editor=input.IsKeyboardFocusWithin||input.IsFocused;
+       bool explicitSend=Keyboard.Modifiers==ModifierKeys.Control&&
+         (Keyboard.FocusedElement==bar||Keyboard.FocusedElement==send)&&
+         !busy&&!Shown("options")&&send.IsVisible;
+       if(editor||explicitSend){
+         e.Handled=true;
+         if(!e.IsRepeat){
+           if(Keyboard.Modifiers==ModifierKeys.Control)SendDraft();else SubmitInput();
+         }
+       }
+     }
      if(e.Key==Key.D&&Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;Voice();}
    };
    hwnd=new WindowInteropHelper(bar).Handle;
+   Btn("approve").PreviewGotKeyboardFocus+=(s,e)=>{
+     if(Mouse.LeftButton==MouseButtonState.Pressed&&ReviewPointerActive()&&GetForegroundWindow()!=hwnd)
+       e.Handled=true;
+   };
    HwndSource.FromHwnd(hwnd).AddHook((IntPtr h,int msg,IntPtr wp,IntPtr lp,ref bool handled)=>{
+     // WM_MOUSEACTIVATE arrives before the bar becomes foreground.
+     // WM_ACTIVATE can omit the previous HWND across input queues.
+     if(msg==0x100&&wp.ToInt32()==13)HandoffTrace.Mark("enter-native");
+     if(msg==0x201)HandoffTrace.Mark("pointer-native");
+     if(msg==0x21&&busy&&paused&&!pinned&&waitingLaunch!=null){
+       var previous=GetForegroundWindow();
+       var source=Eligible(previous)?WindowIdentity(previous):null;
+       bool review=source!=null&&KeepReviewForeground(lp);
+       waitingLaunch.click.BeforeClick(source,Environment.TickCount,review);
+       // MA_NOACTIVATE delivers the click without moving the foreground
+       // away from the window the user is about to approve.
+       if(review){
+         handled=true;return new IntPtr(3);
+       }
+     }
      if(msg==6&&(wp.ToInt64()&65535)!=0&&!pinned){
        if(draft!=null)draft.BarActivated(lp);
        // Clicking the bar makes it foreground before the approval event.
        // Capture only its immediate predecessor. ResumeLaunch still checks
        // executable identity, title and user takeover before a single read.
-       if(busy&&paused&&waitingLaunch!=null)RememberHandle(Eligible(lp)?lp:IntPtr.Zero);
+       if(busy&&paused&&waitingLaunch!=null){
+         var previous=waitingLaunch.click.OnActivation(lp,Environment.TickCount,WindowIdentity,(wp.ToInt64()&65535)==2,Mouse.LeftButton==MouseButtonState.Pressed);
+         RememberHandle(Eligible(previous)?previous:IntPtr.Zero);
+       }
        else if(!busy&&Eligible(lp))RememberHandle(lp);
        if(WatchingAnswer)WatchAnswer(lp);
      }
@@ -249,7 +357,11 @@ partial class Dive {
    var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
    bar=(Window)XamlReader.Parse(File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Bar.xaml")));
    bar.Left=SystemParameters.WorkArea.Left+(SystemParameters.WorkArea.Width-bar.Width)/2;bar.Top=SystemParameters.WorkArea.Top+6;
-   status=(TextBlock)bar.FindName("status");input=(TextBox)bar.FindName("input");send=Btn("send");choose=Btn("choose");
+   status=(TextBlock)bar.FindName("status");input=(TextBox)bar.FindName("input");send=BindDraftButton(Btn("send"));ReplaceButton(Btn("approve"),new SearchButton(),"approve");choose=Btn("choose");
+   if(args.Length==1&&(args[0]=="--hidden-intent"||args[0]=="--visible-intent")){
+     bar.Dispatcher.BeginInvoke(new Action(()=>HiddenIntent(app,args[0]=="--visible-intent")));
+     Environment.ExitCode=app.Run();return;
+   }
    if(args.Length==1&&args[0]=="--hidden-guide"){
      try{VerifyGuide();}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}
      return;
@@ -282,6 +394,9 @@ partial class Dive {
      if(bar.IsLoaded)ReportVisibility();
    };
    // Keep the hotkey registered without showing a temporary taskbar window.
+   if(args.Contains("--tray"))HandoffTrace.Start(app);
+   ApplicationProcess.trace=HandoffTrace.Mark;
+   bar.Closed+=delegate{HandoffTrace.Mark("closed");};
    app.MainWindow=bar;
    new WindowInteropHelper(bar).EnsureHandle();
    if(!args.Contains("--tray"))Show();

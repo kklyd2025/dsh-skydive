@@ -41,7 +41,17 @@ partial class Dive {
  static void Show(bool takeFocus=true){
    ResetDismissal();RememberApp();PlaceBar();
    bar.ShowActivated=takeFocus;bar.WindowState=WindowState.Normal;bar.Show();
-   if(takeFocus)bar.Activate();
+   if(takeFocus){
+     bar.Activate();
+     // Restore keyboard focus once layout/activation has settled, only
+     // when the user has not moved to another window or another control.
+     bar.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,new Action(()=>{
+       if(bar.IsActive&&bar.IsVisible&&!busy&&!dismissing&&!Shown("options")&&
+           (System.Windows.Input.Keyboard.FocusedElement==null||System.Windows.Input.Keyboard.FocusedElement==bar))
+         input.Focus();
+       HandoffTrace.Mark(input.IsKeyboardFocusWithin?"editor-focused":"editor-unfocused");
+     }));
+   }
    Appear(takeFocus);
    string warning=(preferences==null?"":preferences.warning)+HotWarning();
    if(!busy&&input.Text.Length==0&&!resultVisible&&warning!=""){status.Text=warning;resultVisible=true;SyncDisplay();}
@@ -76,7 +86,10 @@ partial class Dive {
    return !busy&&resultVisible&&interruptedAt==seq&&interruptedResult!=null&&status.Text==interruptedResult;
  }
  static void End(string s,bool verifyResult=false){
+   HandoffTrace.Mark(s=="已停止"?"stop":verifyResult?"verify-result":waitingLaunch!=null?"review-ended":"task-ended");
+   agentTask=null;waitingDetail=answeringDetail=null;
    bool stopping=s=="已停止";
+   if(stopping)ExecutionTrail.Reset();
    bool fillSent=waitingPreview!=null&&waitingPreview.CloseWrite();
    if(fillSent)verifyResult=true;
    if(stopping&&fileOrder!=null&&fileOrder.writing){s=fileOrder.Progress();verifyResult=true;}
@@ -129,7 +142,7 @@ partial class Dive {
    reviewing=null;activations.Clear();
    waitingPreview=null;waitingFill=null;
    paused=false;windowNumbers=null;waitingFocus=null;focusTail=null;focusWait=null;
-   waitingLaunch=null;launchPage=browserPage=null;launchQuestion=null;applicationRequest=null;
+   publicRead=null;waitingLaunch=null;reviewedSearchWindow=launchPage=browserPage=null;launchQuestion=null;activeLookup=null;applicationRequest=null;
    modelView=pausedView=null;pageChange=null;refreshReview=null;reloads=0;
    if(batch!=null&&batch.next>0&&(batch.next<batch.plans.Count||verifyResult||stopping||
        afterTransfer&&leg<route.Length)){
@@ -232,12 +245,13 @@ partial class Dive {
  }
  class Item {
    public A element;
+   internal bool documentText;
    internal string originalName;
    public string name,kind;
    public int id;
    public Rect rect;
  }
- static List<Item> Scan(IntPtr hwnd,int process,bool includeDocuments=false,bool speechPreview=false,bool requireComplete=false){
+ static List<Item> Scan(IntPtr hwnd,int process,bool includeDocuments=false,bool speechPreview=false,bool requireComplete=false,Action<bool> incomplete=null,bool documentOnly=false,string expectedUrl=null){
    var root=A.FromHandle(hwnd);
    if(root.Current.ProcessId!=process||IsIconic(hwnd))throw new Exception("请重新选择可见窗口");
    var result=new List<Item>();
@@ -245,35 +259,50 @@ partial class Dive {
    // Fetch display properties in one provider call per preview item. Actions
    // always re-read Current, and password/edit subtrees remain excluded.
    var cache=new CacheRequest();
-   if(speechPreview){
+   bool cached=speechPreview||documentOnly;
+   if(cached){
      cache.Add(A.IsPasswordProperty);cache.Add(A.ControlTypeProperty);
      cache.Add(A.BoundingRectangleProperty);cache.Add(A.IsOffscreenProperty);
      cache.Add(A.NameProperty);cache.Add(A.IsScrollPatternAvailableProperty);
    }
+   A matchedDocument=null;
+   var documents=new Queue<bool>();documents.Enqueue(false);
    var queue=new Queue<A>(); queue.Enqueue(root);
    int seen=0;
-   while(queue.Count>0&&seen<650&&result.Count<180){
-     var parent=queue.Dequeue();
+   int nodeLimit=documentOnly?1200:650;
+   while(queue.Count>0&&seen<nodeLimit&&result.Count<180){
+     var parent=queue.Dequeue();bool inDocument=documents.Dequeue();
      try{
-       for(var a=speechPreview?walk.GetFirstChild(parent,cache):walk.GetFirstChild(parent);a!=null&&seen++<650&&result.Count<180;a=speechPreview?walk.GetNextSibling(a,cache):walk.GetNextSibling(a)){
-         var c=speechPreview?a.Cached:a.Current;
+       for(var a=cached?walk.GetFirstChild(parent,cache):walk.GetFirstChild(parent);a!=null&&seen++<nodeLimit&&result.Count<180;a=cached?walk.GetNextSibling(a,cache):walk.GetNextSibling(a)){
+         var c=cached?a.Cached:a.Current;
          if(c.IsPassword)continue;
          var type=c.ControlType;
-         if(type!=ControlType.Edit)queue.Enqueue(a);
+         if(expectedUrl!=null&&type==ControlType.Document){
+           if(inDocument||c.IsOffscreen||!DocumentAddress(a,expectedUrl))continue;
+           if(matchedDocument!=null)return new List<Item>();
+           matchedDocument=a;
+         }
+         if(type!=ControlType.Edit){queue.Enqueue(a);documents.Enqueue(inDocument||type==ControlType.Document&&!c.IsOffscreen);}
          
+         // Keep the traversal bounded, but do not spend the public document budget on window chrome.
+         if(documentOnly&&(!inDocument||type!=ControlType.Text&&type!=ControlType.Hyperlink))continue;
          var r=c.BoundingRectangle;
          if(c.IsOffscreen||r.IsEmpty||r.Width<2||r.Height<2)continue;
          var n=c.Name??"";
          if(n.Length==0&&type!=ControlType.Edit&&!(includeDocuments&&type==ControlType.Document)){
            if((type!=ControlType.List&&type!=ControlType.Document&&type!=ControlType.Pane&&type!=ControlType.DataGrid)||!(bool)(speechPreview?a.GetCachedPropertyValue(A.IsScrollPatternAvailableProperty):a.GetCurrentPropertyValue(A.IsScrollPatternAvailableProperty)))continue;
          }
-         result.Add(new Item{element=a,id=result.Count,originalName=n,name=n.Substring(0,Math.Min(n.Length,90)),kind=type.ProgrammaticName.Substring(12),rect=r});
+         result.Add(new Item{element=a,documentText=inDocument&&(type==ControlType.Text||type==ControlType.Hyperlink),id=result.Count,originalName=n,name=n.Substring(0,Math.Min(n.Length,90)),kind=type.ProgrammaticName.Substring(12),rect=r});
        }
-     }catch(ElementNotAvailableException){if(requireComplete)return null;}
+     }catch(ElementNotAvailableException){if(requireComplete)return null;if(incomplete!=null)incomplete(true);}
    }
+   if(expectedUrl!=null&&!DocumentAddress(matchedDocument,expectedUrl))return new List<Item>();
    // A preview may be partial. An automatic click cannot infer that its
    // target is unique when a branch vanished or the scan reached its cap.
-   if(requireComplete&&(seen>=650||result.Count>=180||queue.Count!=0))return null;
+   if(seen>=nodeLimit||result.Count>=180||queue.Count!=0){
+     if(requireComplete)return null;
+     if(incomplete!=null)incomplete(false);
+   }
    return result;
  }
 

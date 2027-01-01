@@ -14,9 +14,16 @@ partial class Dive {
    public bool show{get;set;} public bool stop{get;set;} public string[] models{get;set;}
    public int seq{get;set;} public string action{get;set;} public int id{get;set;}
    public int[] box{get;set;} public int[] end{get;set;} public int window{get;set;}
-   public string message{get;set;} public string text{get;set;}
+   public string publicText{get;set;} public string message{get;set;} public string text{get;set;}
    public string expect{get;set;}
-   public bool copyable{get;set;}
+   public bool verifiedSnapshot{get;set;} public bool verifiedPartial{get;set;}
+   public bool copyable{get;set;} public bool visualProof{get;set;}
+   public string appLabel{get;set;} public bool continueTask{get;set;} public bool requiresOriginal{get;set;} public string datePhrase{get;set;} public int? dayOffset{get;set;} public string lookupSpan{get;set;} public string lookupQuery{get;set;}
+   public string lookupGap{get;set;} public string lookupMethod{get;set;} public bool isolatedRewrite{get;set;} public bool equivalentTopic{get;set;} public string evidenceField{get;set;}
+   public bool clarifyLocation{get;set;}
+   public string missingField{get;set;}
+   public bool continuesGoal{get;set;}
+   public Dictionary<string,string> constraints{get;set;}
    internal Observation observed;
    internal bool fromModel;
    internal SliderRange previewRange;
@@ -26,6 +33,12 @@ partial class Dive {
    internal Func<bool> validControl;
    internal Func<bool> validVoiceMark;
    internal Func<bool> validMark;
+   internal WindowProposal proposal;
+   public int? carryId{get;set;} public string carryRoute{get;set;}
+   internal WindowExcerpt excerpt;
+   public int[] sourceIds{get;set;}
+   internal SourceLink[] sourceLinks;
+   internal Func<bool> validSources;
    internal Func<bool> validSwitch;
    internal Func<bool> validSwitchPrompt;
    internal bool requiresPointer;
@@ -203,7 +216,7 @@ partial class Dive {
      // Record success before returning to the dispatcher. An onset can
      // pause the request before Confirm's continuation runs.
      waitingPreview=null;
-     steps.Add(step);
+     steps.Add(step);Receipt("fill","verified");
      confirmingWrite=false;
      if(!paused)return true;
      if(leg<route.Length&&++leg>=route.Length){
@@ -229,7 +242,7 @@ partial class Dive {
  static bool ReplyScopeCurrent(bool checkWindow=true){
    var read=modelRead;
    if(read==null)return true;
-   bool valid=read.command==task&&read.Valid(false);
+   bool valid=read.command==task&&read.Valid(false)&&(!AgentRunning||agentTask.Owns(task));
    if(valid&&checkWindow&&background!=null){
      int token=seq;
      var actual=appHost==null?null:appHost.identity(background.handle);
@@ -243,6 +256,7 @@ partial class Dive {
    return false;
  }
  static System.Windows.Threading.DispatcherTimer modelDeadline;
+ static int modelStartedAt;
  static void CancelModelDeadline(){
    liveObservation=null;modelRead=null;
    var timer=modelDeadline;modelDeadline=null;
@@ -252,7 +266,7 @@ partial class Dive {
    if(token!=seq||!busy||paused)return;
    CancelModelDeadline();
    modelRead=read;
-   if(modelView!=null&&appHost!=null)liveObservation=new LiveObservation(watched,Environment.TickCount);
+   if(modelView!=null&&appHost!=null&&!(requestedWindows!=null&&requestedWindows.planning))liveObservation=new LiveObservation(watched,Environment.TickCount);
    var timer=new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Normal);
    timer.Interval=TimeSpan.FromMilliseconds(milliseconds);
    timer.Tick+=delegate{
@@ -261,7 +275,7 @@ partial class Dive {
      modelDeadline=null;
      if(token==seq&&busy&&!paused)End("模型响应超时，任务已停止");
    };
-   modelDeadline=timer;timer.Start();
+   modelStartedAt=Environment.TickCount;modelDeadline=timer;timer.Start();
  }
  static void Pause(string reason=ResumeHint){
    if(waitingPreview!=null)waitingPreview.CloseWrite();
@@ -275,7 +289,19 @@ partial class Dive {
    if(fileOrder!=null){End(fileOrder.writing?fileOrder.Progress():"已取消整理，请重新核对文件",verifyResult:fileOrder.writing);return;}
    if(transfer!=null&&transfer.dispatched){End("投放请求已发出，已停止后续操作，请核对目标应用",verifyResult:true);return;}
    if(InterruptNavigation()){End("控件操作可能已发出，已停止后续操作，请核对窗口",verifyResult:true);return;}
-   if(LaunchPending()){End("启动请求可能已发出，已停止后续操作，请核对窗口",verifyResult:true);return;}
+   if(LaunchPending()){
+     HandoffTrace.Mark(reason=="检测到鼠标操作"?"dispatch-mouse":reason=="当前应用已改变"?"dispatch-focus":
+       reason=="执行前检测到其他输入"?"dispatch-input":reason=="正在输入新指令"?"dispatch-edit":"dispatch-paused");
+     End("启动请求可能已发出，已停止后续操作，请核对窗口",verifyResult:true);return;
+   }
+   if(paused&&waitingLaunch!=null&&waitingLaunch.observing){
+     var held=waitingLaunch;
+     held.observing=false;HandoffTrace.Mark("window-watch-paused");
+     Panel("controls",true);
+     if(held.NeedsReview)held.ShowQuestion("已暂停自动核对。");
+     else status.Text="已暂停，切回目标窗口后再继续。";
+     return;
+   }
    // A drag may have moved content before the interruption. Continuing
    // must not repeat it or silently start the next step.
    if(InterruptDrag()){End("拖动已中断，请核对落点后重新指定",verifyResult:true);return;}
@@ -323,6 +349,22 @@ partial class Dive {
    reviewingSearch=null;reviewingApp=null;reviewingDraft=null;
    var token=++seq;var handle=target;var process=pid;
    answerOnly=false;confirmingWrite=false;busy=true;paused=false;pending=null;requestedWindows=null;Panel("stop",true);Panel("controls",false);
+   if(agentTask!=null&&agentTask.Exhausted){End("已达到任务观察上限，请核对进度");return;}
+   if(AgentRunning){
+     if(!agentTask.Owns(task)){End("原任务目标已改变，已停止");return;}
+     if(!LaunchPageCurrent())return;
+     if(appHost==null||target==IntPtr.Zero||background!=null||afterTransfer){End("当前没有可核对的共享目标");return;}
+     try{
+       var binding=observed??new Observation();
+       var scope=new PageRead(browserHost.inputStamp());
+       appHost.arm(0);
+       if(reviewed!=null&&!reviewed.unstable&&observed!=null&&Combo("vision").SelectedIndex==0){
+         view=reviewed;
+         await SendObservation(token,binding,scope,ObservationCause.refresh);
+       }else await Reobserve(token,binding,scope,ObservationCause.refresh);
+     }catch(Exception){if(token==seq)End("无法核对任务目标，已停止");}
+     return;
+   }
    if(launchQuestion!=null){await ReadLaunchPage(token,observed);return;}
    if(BrowserTask()){await OpenDefaultBrowser(token,false);return;}
    if(BrowserIntent(CurrentTask())){End("请单独说“打开浏览器”，再继续操作");return;}
@@ -334,6 +376,7 @@ partial class Dive {
        if(await ResolveApplication(token,applicationRequest)||token!=seq||!busy||paused)return;
      }
    }
+   ExecutionTrail.Record("观察窗口");
    status.Text="正在查看窗口…";
    if(browserPage!=null)browserHost.arm(250);else if(appHost!=null)appHost.arm(250);else Arm(250);
    try{
@@ -388,6 +431,18 @@ partial class Dive {
      if(token!=seq||!busy||paused)return;
      pausedView=snapshot;
      var read=new PageRead();
+     bool noWindow=handle==IntPtr.Zero&&!pinned&&shared.Count==0&&background==null&&browserPage==null&&
+       !afterTransfer&&launchPage==null&&appHost!=null;
+     if(agentTask!=null&&(agentTask.First||answeringDetail!=null)&&(snapshot!=null||noWindow)&&reviewed==null&&markRead==null&&
+        namedDrag==null&&!localLater&&route.Length==0&&!chainCheck&&!checkingFollow&&requestedAnswer==null&&
+        !SensitiveField(task)&&!HasLocalFiles(task)&&!FileQuery.ContainsRequest(task)&&!DraftQuery.HasDestination(task)&&
+        task.Length<=512&&!IsScroll(command)&&!IsControlClause(command)&&!SliderRequest(command).Success&&
+        !WebSearch.Intent(task)&&!WebSearch.Veto(task)&&!RefersToMark(command)){
+       answerOnly=ReadingQuestion(command);
+       view=null;
+       await SendObservation(token,snapshot,read,intentOnly:true);
+       return;
+     }
      var work=reviewed!=null&&snapshot!=null&&mode==0?Task.FromResult(reviewed):
        browserPage!=null?browserHost.inspect(handle,process):
        snapshot!=null?appHost.inspect(handle,process,mode):
@@ -402,6 +457,7 @@ partial class Dive {
      if(!LaunchPageCurrent())return;
      if(snapshot!=null&&!snapshot.Current()){End("观察期间窗口或共享方式已改变，请重新指定");return;}
      if(background!=null&&!ValidWindow(background)){End("后台窗口已改变");return;}
+     if(found==null||found.unstable){End("窗口控件正在更新，未执行操作");return;}
      view=found;
      int completed=leg<route.Length?0:steps.Count;
      if(namedDrag!=null){
@@ -477,7 +533,10 @@ partial class Dive {
      if(fast==null&&localLater){End("无法确认前一步操作，请单独执行本地任务");return;}
      if(fast==null&&leg<route.Length){
        if(HasWindowReturn(route,leg)){End("前一步无法在本机核对，已停止切回窗口");return;}
-       if(leg>0)task=String.Join("然后",route.Skip(leg));
+       if(leg>0&&!read.BindRemainder(route,leg)){
+         if(token==seq&&busy&&!paused)End("已完成前面的步骤，剩余任务或共享范围已改变，未发送页面");
+         return;
+       }
        route=new string[0];leg=0;
      }
      if(revisionWindow!=IntPtr.Zero&&(fast==null||fast.action!="click"||view.controls[fast.id].kind!="TabItem")){End("改口验收目标不匹配");return;}
@@ -488,10 +547,18 @@ partial class Dive {
        if(target!=chainTarget||mode!=0||!answerOnly||shared.Any(w=>w.handle!=chainTarget&&!pinned)){End("测试窗口或问题不匹配");return;}
        chainCalls++;Record("chain model request "+chainCalls+" remaining="+task+" steps="+String.Join(",",steps));
      }
+     // A local route that cannot resolve a control still belongs to the
+     // same goal. Continue with observation and verified single steps.
+     if(agentTask!=null&&!AgentRunning&&snapshot!=null&&!answerOnly&&!chainCheck&&
+        background==null&&!afterTransfer&&draft==null&&browserPage==null&&launchQuestion==null&&activeLookup==null&&
+        route.Length==0&&read.command==task&&requestedAnswer==null&&!CanSuggestLookup()){
+       agentTask.Begin(task,launchPage!=null||steps.Count>0||confirmWindowChange);
+       ExecutionTrail.Record("继续未完成的任务");
+     }
      await SendObservation(token,snapshot,read);
    }catch(Exception e){if(token==seq)End(e.GetBaseException().Message);}
  }
- static async Task SendObservation(int token,Observation snapshot,PageRead read=null){
+ static async Task SendObservation(int token,Observation snapshot,PageRead read=null,ObservationCause cause=ObservationCause.initial,bool intentOnly=false,object approvedSources=null){
      if(token!=seq||!busy||paused)return;
      if(read==null)read=new PageRead();
      if(FileQuery.ContainsRequest(task)){End("请单独指定本地文件任务");return;}
@@ -500,13 +567,87 @@ partial class Dive {
      if(token!=seq||!busy||paused)return;
      if(!read.Valid()){End("读取期间模型、输入或共享条件已改变，未发送页面");return;}
      if(snapshot!=null&&!snapshot.Current()){End("发送前窗口或共享方式已变化，请重新指定");return;}
-     requestedWindows=new SwitchTargets();
+     if(browserHost.settleSearch&&approvedSources==null&&publicRead!=null&&snapshot!=null&&read.DocumentOnly()){
+       var stable=await SettleResult(token,view,snapshot,read);
+       if(token!=seq||!busy||paused)return;
+       if(stable==null||!read.Valid()||!snapshot.Current()){
+         if(!snapshot.Current()&&ReviewInterruptedRead(snapshot,read))return;
+         End("结果页尚未稳定，未发送页面。");return;
+       }
+       view=stable;
+       if(YieldToSpeech()||!CanCommit(token))return;
+     }
+     bool lookup=cause==ObservationCause.initial&&!AgentRunning&&CanSuggestLookup();
+     requestedWindows=new SwitchTargets{planning=lookup||intentOnly,lookupPreview=lookup,canLaunch=intentOnly&&!pinned&&!answerOnly&&(answeringDetail==null||answeringDetail.field=="application"&&!ReadingQuestion(answeringDetail.goal))};
      modelView=snapshot;pausedView=null;
-     var permission=hostChannel==null?null:new HostPage(read);
-     var payload=new{seq,task,last,steps,answerOnly,controlActions=1,allowRecall=answerOnly&&snapshot!=null,instructions=chainCheck?"":opt.custom,model=opt.model,
-       observation=snapshot==null?null:ObservationData(view),
+     HostPage permission;
+     if(requestedWindows.planning){
+       // Keep the window binding for a possible desktop follow-up, but
+       // never serialize the page or watch its content for a text decision.
+       status.Text="正在分析问题…";
+       ExecutionTrail.Record("分析问题");
+       permission=HostPage.Plan(read);
+       if(view!=null)view.image=null;
+       await SendHostPage(permission.intent,token,permission);
+       StartModelDeadline(token,read:read);
+       return;
+     }
+     var outgoing=view;
+     if(publicRead!=null){
+       if(publicRead!=activeLookup||!PublicLookup(publicRead,true)||!answerOnly||snapshot==null||
+          launchQuestion!=task||view==null||view.image!=null||!SameWindow(launchPage,snapshot.Binding())){
+         End("公开查询范围已改变，未发送");return;
+       }
+       var text=view.controls.Where(x=>x.documentText).ToList();
+       if(publicRead.observedUrl!=null&&text.Any(x=>!PublicOverlap(x,publicRead.publicExcerpt))){End("当前内容超出已核对的公开范围");return;}
+       if(text.Count==0||text.Any(x=>PrivateText(x.originalName??x.name))){
+         HandoffTrace.Mark("public-review-needed");
+         if(ReviewInterruptedRead(snapshot,read,true))return;
+         End("无法核对公开正文，未发送");return;
+       }
+       outgoing=new View{area=view.area,controls=text,limited=view.limited};
+     }
+     if(activeLookup!=null&&answerOnly&&!pinned&&snapshot!=null&&agentTask!=null&&agentTask.CanConsult(activeLookup)&&view!=null){
+       var linkOwner=agentTask;
+       var linkLookup=activeLookup;
+       var candidates=await appHost.links(outgoing);
+       if(seq!=token||!busy||paused||agentTask!=linkOwner||activeLookup!=linkLookup)return;
+       read.links=linkOwner.UnreadLinks(linkLookup,candidates);
+       if(read.DocumentOnly()&&read.links!=null){
+         int available=outgoing.controls.Count(x=>x.kind=="Hyperlink");
+         HandoffTrace.Mark(available==0?"anchors-none":available==1?"anchors-one":"anchors-many");
+         if(outgoing.limited)HandoffTrace.Mark("document-limited");
+         foreach(var reason in read.links.Select(x=>x.Rejection()).Where(x=>x!=null).Distinct())
+           HandoffTrace.Mark("link-reject-"+reason);
+         var safe=read.links.Where(x=>x.Automatic()).ToArray();
+         if(safe.Length!=read.links.Length)HandoffTrace.Mark("public-links-filtered");
+         read.links=safe;
+         HandoffTrace.Mark(safe.Length==0?"links-none":safe.Length==1?"links-single":"links-multiple");
+       }
+       if(seq!=token||!busy||paused)return;
+       if(!read.Valid()||!snapshot.Current()||modelView!=snapshot){
+         if(seq==token&&modelView==snapshot&&ReviewInterruptedRead(snapshot,read))return;
+         if(seq==token)End("来源页面已变化，未发送");return;
+       }
+     }
+     permission=hostChannel==null?null:new HostPage(read);
+     ExecutionTrail.Record(activeLookup!=null?"核对结果":"分析页面");
+     if(AgentRunning){agentTask.scope=read;agentTask.observedSource=snapshot==null?null:snapshot.Binding();}
+     bool repeatedEvidence=activeLookup!=null&&activeLookup==publicRead&&approvedSources==null&&read.DocumentOnly()&&
+       activeLookup.RepeatedEvidence(outgoing.controls.Where(x=>x.documentText&&x.kind=="Text").Select(x=>x.name).ToArray());
+     if(repeatedEvidence)HandoffTrace.Mark("evidence-unchanged");
+     var payload=new{seq,task,repeatedEvidence,approvedSources,canRecoverSource=approvedSources!=null&&read.confirmedLinks!=null&&publicRead!=null&&read.DocumentOnly(),publicLookup=publicRead!=null&&read.DocumentOnly()&&approvedSources==null,canOpenLink=publicRead!=null&&publicRead==activeLookup&&!activeLookup.continueTask&&read.DocumentOnly()&&approvedSources==null&&browserHost.settleSearch,sourceChoices=read.links==null?null:read.links.Select(x=>new{x.id,host="site-"+Array.FindIndex(read.links,y=>new Uri(y.url).Host==new Uri(x.url).Host)}).ToArray(),agent=agentTask==null?null:agentTask.Frame(answerOnly?"read":steps.Count==0?"observe":"verify",outgoing,read),
+       last=agentTask==null?last:requestedAnswer!=null&&requestedAnswer.carrying&&requestedAnswer.source==snapshot&&!requestedAnswer.Expired&&requestedAnswer.scope.Current()?requestedAnswer.text:"",steps=agentTask==null?steps.ToArray():new string[0],answerOnly,lookupPreview=requestedWindows.lookupPreview,queryPlanning=1,reviewedSource=launchQuestion!=null&&answerOnly,controlActions=1,canRequestWindow=CanRequestWindow(),canRequestApplication=CanRequestApplication(),canCarry=AgentRunning&&!answerOnly&&snapshot!=null&&background==null&&!afterTransfer,
+       visualReview=AgentRunning&&!answerOnly&&snapshot!=null&&view.image!=null&&view.localDigest!=null&&WatchPixels(),
+       allowRecall=answerOnly&&snapshot!=null,instructions=chainCheck?"":opt.custom,model=opt.model,
+       // Bind at the owner. Never infer scope from a localized display sentence.
+       calendarDate=activeLookup==null?null:activeLookup.calendarDate,lookupBinding=activeLookup==null?null:launchQuestion!=task||task!=activeLookup.question?"invalid":activeLookup.continueTask?"topic":"objective",
+       environmentSource=activeLookup==null||activeLookup.environment==null?null:activeLookup.environment.source,
+       bindings=activeLookup==null||agentTask==null?null:agentTask.Details(activeLookup.objective),evidenceField=activeLookup==null?null:activeLookup.evidenceField,requiresOriginal=activeLookup!=null&&activeLookup.requiresOriginal,searchGoal=activeLookup==null?null:activeLookup.objective,searchTerm=activeLookup==null?null:activeLookup.query,
+       canRefine=!repeatedEvidence&&activeLookup!=null&&activeLookup.CanRefine,attemptedMethods=activeLookup==null?null:activeLookup.methods,attemptedGaps=activeLookup==null?null:activeLookup.gaps,
+       observation=snapshot==null?null:ObservationData(view,cause),
        windows=requestedWindows.windows.Select((w,i)=>new{id=i,title=w.name,active=w.handle==target}),
-       controls=view.controls.Select(x=>new{x.id,x.kind,x.name,box=Region(x.rect,view.area)}),image=view.image};
+       controls=outgoing.controls.Select(x=>new{x.id,x.kind,x.name,box=Region(x.rect,outgoing.area)}),image=outgoing.image};
      string line=json.Serialize(payload);view.image=null;
      await SendHostPage(line,token,permission);
      StartModelDeadline(token,watched:view,read:read);
@@ -538,6 +679,7 @@ partial class Dive {
      if(term==null){End("请重新核对搜索词，未发送");return;}
      input.Clear();RefreshSearch(approval,term,false);return;
    }
+   if(readWindow==null&&ReviseAgent(text))return;
    if(AnswerWindowNumber(text))return;
    var correctedWindow=RevisedWindow(text);
    if(correctedWindow!=null){
@@ -561,6 +703,10 @@ partial class Dive {
    if(readWindow!=null){
      if(!ReadingQuestion(text)||target!=readWindow.handle||pid!=readWindow.process||!ValidWindow(readWindow)){End("目标窗口已改变");return;}
    }else if(!voice&&!BrowserIntent(text))FollowApp();
+   var continuation=waitingDetail;
+   waitingDetail=null;
+   if(continuation!=null&&(busy||readWindow!=null||!continuation.Live()||BrowserIntent(text)||
+      SensitiveField(text)||HasLocalFiles(text)||text.Length>96))continuation=null;
    var recall=TakeAnswer(text);
    if(!FileOrder.Undo(text))fileUndo=null;
    var files=TakeFiles(text);
@@ -573,6 +719,10 @@ partial class Dive {
        last=Clip(last+"\n先前任务："+task+" 已执行："+String.Join(",",steps));
      Stop(!voice&&readWindow==null,startsWithMark);
    }
+   answeringDetail=continuation;
+   agentTask=continuation==null?new AgentTask():continuation.owner??new AgentTask();
+   if(continuation==null)ExecutionTrail.Reset();
+   ExecutionTrail.Record(continuation==null?"收到任务":"收到补充");
    requestedAnswer=recall;
    requestedFiles=files;
    resultVisible=false;CancelSpeech();Silence();ClearMarkers();task=text;background=readWindow;input.Clear();steps.Clear();Next();
@@ -645,14 +795,179 @@ partial class Dive {
         a.action=="browser"||BrowserTask()||browserPage!=null&&!browserLocal)return;
      if(YieldToSpeech()||PossibleOnset()&&!await WaitForOnset(a.seq))return;
      if(a.seq!=seq||!busy||paused||permission!=modelRead||!ReplyScopeCurrent())return;
+     if(permission!=null&&permission.evidenceOnly){
+       if(!fromHost)return;
+       bool supported=permission.DocumentOnly()&&permission.Valid(false)&&!HostStopPending&&
+         a.action=="answer"&&a.verifiedSnapshot&&!a.copyable&&DraftText(a.message)&&a.message.Length<=900&&
+         a.missingField==null&&a.lookupSpan==null&&a.lookupQuery==null;
+       if(permission.boundOriginal){
+         HandoffTrace.Mark(supported?"original-answer-delivered":"original-proof-failed");
+         ExecutionTrail.Record(supported?"核实原文":"原文证据不足");
+         End(supported?a.message:"已打开原文，未能核实结论。");return;
+       }
+       End("未能核实前台页面。"+(supported?"依据已获取的公开资料，"+a.message:"现有资料不足以核实结果。"));return;
+     }
+     if(a.action=="presentLink"||a.action=="linkUnavailable"||a.action=="sourcesUnavailable"){
+       bool batchFailed=a.action=="sourcesUnavailable";
+       if(!fromHost||permission==null||permission.openOnly==batchFailed)return;
+       if(permission.displayOnly||permission.confirmedLinks==null||
+          (batchFailed?permission.confirmedLinks.Length<1:permission.confirmedLinks.Length!=1)||!answerOnly||publicRead==null||
+          activeLookup!=publicRead||activeLookup.continueTask||launchQuestion!=task||modelView==null||
+          pending!=null||requestedWindows==null||steps.Count!=0||!SameWindow(launchPage,modelView.Binding())){End("展示条件已改变，未请求打开。");return;}
+       if(batchFailed||a.action=="linkUnavailable"){
+         permission.openOnly=false;
+         await ReobserveAfterFailure(permission,modelView,batchFailed?"sources":"openLink");return;
+       }
+       if(String.IsNullOrWhiteSpace(a.publicText)||a.publicText.Length>6500){End("未核实公开来源");return;}
+       bool opened=PresentOriginal(permission,1,modelView);
+       permission.openOnly=false;
+       HandoffTrace.Mark(opened?"original-tab-requested":"original-tab-skipped");
+       if(!opened){End("未能派发打开请求，已停止");return;}
+       await ObserveLinkEffect(permission,a.publicText);
+       return;
+     }
+     if(permission!=null&&permission.displayOnly&&(!fromHost||!permission.DocumentOnly()||a.action!="answer"||
+        !a.verifiedSnapshot||!a.copyable||a.missingField!=null||a.lookupSpan!=null||a.lookupQuery!=null||a.clarifyLocation)){
+       End("已接管桌面，未获得可核实的答复，已停止后续操作。");return;
+     }
+     if(requestedWindows!=null&&requestedWindows.planning){
+       var bound=modelView;
+       bool canLookup=requestedWindows.lookupPreview,canLaunch=requestedWindows.canLaunch;
+       CancelModelDeadline();requestedWindows=null;modelView=null;
+       int nextToken=++seq;
+       var context=answeringDetail;answeringDetail=null;
+       if(context!=null){
+         HandoffTrace.Mark(a.continuesGoal?"detail-continued":"detail-replaced");
+         if(!a.continuesGoal)agentTask=new AgentTask();
+         else if(agentTask!=null&&context.owner==agentTask)agentTask.BindDetail(context.field,task);
+       }
+       if(a.action=="appPlan"){
+         var label=a.appLabel;
+         var launch=AppQuery.Parse("启动应用"+label);
+         bool currentWindow=bound!=null?bound.Current():target==IntPtr.Zero&&pid==0&&shared.Count==0&&background==null;
+         if(nextToken!=seq||!busy||paused)return;
+         if(!canLaunch||agentTask==null||answerOnly||pinned||appHost==null||launch==null||launch.label!=label||String.IsNullOrWhiteSpace(label)||
+            !task.Contains(label)||route.Length!=0||!currentWindow||permission==null||!permission.SameScope()){
+           End("无法从原任务核对应用名称，未启动");return;
+         }
+         if(context!=null||a.continuesGoal){
+           if(context==null||context.field!="application"||!a.continuesGoal||task.Trim()!=label||
+              ReadingQuestion(context.goal)||context.goal.Length+label.Length>490){
+             End("应用补充与原任务不匹配，未启动");return;
+           }
+           task=context.goal;
+           BeginRoute(task);route=new string[0];
+         }
+         launch.tail=task;
+         applicationRequest=new AppRequest{query=launch,agentLaunch=true};
+         await ResolveApplication(nextToken,applicationRequest);return;
+       }
+       if(a.action=="desktopPlan"){
+         if(a.continuesGoal){
+           if(context==null||context.goal.Length+task.Length>511){End("原任务已失效，请重新指定");return;}
+           task=context.goal+" "+task;answerOnly=answerOnly||context.readGoal||ReadingQuestion(context.goal);
+           BeginRoute(task);route=new string[0];
+         }
+         if(agentTask!=null&&!answerOnly&&bound!=null&&route.Length==0)agentTask.Begin(task,false);
+         if(bound==null&&target==IntPtr.Zero&&agentTask!=null&&shared.Count==0&&!pinned){
+           // A desktop decision needs a real source. Keep the original
+           // goal for the next user turn instead of sending an empty page.
+           if(context!=null&&context.field=="application"&&a.continuesGoal){
+             End("仍未找到可核对的应用窗口，未读取任何页面。");return;
+           }
+           AskForDetail(task,"application");return;
+         }
+         if(bound==null&&view==null)view=new View{area=new Rect(0,0,1,1),controls=new List<Item>()};
+         var nextRead=new PageRead(browserHost.inputStamp());
+         if(bound!=null)await Reobserve(nextToken,bound,nextRead,ObservationCause.refresh);
+         else if(target==IntPtr.Zero)await SendObservation(nextToken,null,nextRead,ObservationCause.refresh);
+         else End("无法核对当前窗口，未发送页面");
+         return;
+       }
+       if(a.action!="answer"){End("问题分析未返回有效结果，未执行操作");return;}
+       string areaReply=fromHost&&a.continuesGoal&&context!=null&&context.field=="location"?task:null;
+       if(a.continuesGoal){
+         if(context==null||context.goal.Length+task.Length>254){End("补充问题已失效，请重新提问。");return;}
+         task=context.goal+" "+task;
+         answerOnly=answerOnly||context.readGoal||ReadingQuestion(context.goal);
+         // The objective belongs to this turn. Only a multi-step task can
+         // separately propose an exact excerpt for public discovery.
+         if(a.lookupSpan!=null&&a.lookupSpan!=task&&
+            (!a.continueTask||answerOnly||agentTask==null||ReadingQuestion(task)||
+             String.IsNullOrWhiteSpace(a.lookupSpan)||!task.Contains(a.lookupSpan))){
+           HandoffTrace.Mark("detail-invalid-scope");End("无法核对补充内容，未搜索。");return;
+         }
+       }
+       // Only task-only proposals may label exact excerpts. Never learn
+       // constraints from a page, and never use them as an action permit.
+       if(agentTask!=null&&a.constraints!=null){
+         foreach(var pair in a.constraints)
+           if(!String.IsNullOrWhiteSpace(pair.Value)&&task.Contains(pair.Value)&&
+              !agentTask.Details(task).ContainsKey(pair.Key))agentTask.BindDetail(pair.Key,pair.Value);
+       }
+       if(a.clarifyLocation||a.missingField!=null){
+         AskForDetail(task,a.clarifyLocation?"location":a.missingField);return;
+       }
+       if(a.lookupSpan==null){End(a.message??"未收到查询建议");return;}
+       if(!canLookup||!OfferLookup(a.lookupSpan,a.lookupQuery,a.continueTask&&!answerOnly&&agentTask!=null&&!ReadingQuestion(task),a.evidenceField,areaReply,fromHost&&areaReply==null&&!a.continueTask,fromHost?a.datePhrase:null,fromHost?a.dayOffset:null,fromHost&&a.requiresOriginal))End("无法核对搜索范围，未联网。请明确指定搜索词。");
+       return;
+     }
+     // A verified, display-only answer is about the previously authorized
+     // document. It never authorizes another observation, link or action.
+     if(fromHost&&a.verifiedSnapshot&&a.action=="answer"&&a.copyable&&a.lookupSpan==null&&
+        a.lookupQuery==null&&!a.clarifyLocation&&a.missingField==null&&DraftText(a.message)&&a.message.Length<=900&&
+        permission!=null&&permission.DocumentOnly()&&permission.Valid(false)&&!HostStopPending&&
+        modelView!=null&&modelView.Bound()&&SameWindow(launchPage,modelView.Binding())&&
+        requestedWindows!=null&&pending==null&&steps.Count==0&&!pinned&&activeLookup!=null&&!activeLookup.continueTask){
+       var source=modelView;
+       bool same=source.Current();
+       if(a.seq!=seq||!busy||paused||modelRead!=permission||modelView!=source||HostStopPending||
+          !permission.DocumentOnly()||!permission.Valid(false)||!source.Bound())return;
+       CancelModelDeadline();
+       ExecutionTrail.Record("返回答复");
+       int done=seq;
+       End((activeLookup.environment==null?"":activeLookup.environment.Prefix())+(same?"":"根据刚才读取的公开页面，")+a.message);
+       if(seq==unchecked(done+1)&&!busy){
+         HandoffTrace.Mark(same?"answer-delivered":"snapshot-delivered");
+         if(same)recentAnswer=new SavedAnswer{source=source,text=a.message};
+       }
+       return;
+     }
+     if(permission!=null&&permission.displayOnly){End("已接管桌面，回复未通过核对。");return;}
      var live=liveObservation;
-     if(live!=null&&(!await live.AcceptReply()||liveObservation!=live||!busy||a.seq!=seq||paused))return;
+     bool verify=requestedWindows!=null&&draft==null&&a.action!="wait"&&(a.action!="answer"||launchQuestion!=null||AgentRunning);
+     // A plain question carries no page content and cannot dispatch an action.
+     // Keep the normal identity, epoch and scope checks below, without a second tree read.
+     if(verify&&fromHost&&requestedWindows!=null&&a.action=="answer"&&permission!=null&&permission.DocumentOnly()&&
+        !a.copyable&&!a.verifiedPartial&&!a.verifiedSnapshot&&!a.visualProof&&!a.clarifyLocation&&
+        a.lookupSpan==null&&a.lookupQuery==null&&pending==null&&modelView!=null&&
+        EnvironmentTools.PublicField(a.missingField)){
+       HandoffTrace.Mark("detail-identity-only");verify=false;
+     }
+     // Frozen public evidence cannot authorize an action. A link batch has
+     // its own fresh element/name/bounds/URL check in ConfirmSources.
+     if(verify&&fromHost&&answerOnly&&permission!=null&&permission.DocumentOnly()&&
+        activeLookup!=null&&activeLookup==publicRead&&!activeLookup.continueTask&&
+        launchQuestion==task&&modelView!=null&&pending==null&&!HostStopPending&&
+        !pinned&&steps.Count==0&&!a.visualProof&&a.lookupSpan==null&&a.lookupQuery==null){
+       if(a.action=="answer"&&a.verifiedPartial&&!a.copyable&&!a.verifiedSnapshot&&!a.clarifyLocation&&
+          EnvironmentTools.PublicField(a.missingField)&&DraftText(a.message)&&a.message.Length<=360&&!SensitiveField(a.message)){
+         HandoffTrace.Mark("partial-frozen");verify=false;
+       }else if((a.action=="sources"||a.action=="openLink")&&permission.links!=null&&a.sourceIds!=null&&
+                ChooseSources(permission.links,a.sourceIds)!=null){
+         HandoffTrace.Mark("sources-recheck-links");verify=false;
+       }
+     }
+     if(a.visualProof&&(live==null||!AgentRunning||answerOnly||a.action!="answer"||view==null||
+        view.localDigest==null||!WatchPixels())){End("画面核对条件已改变，未确认结果");return;}
+     if(live!=null&&(!await live.AcceptReply(verify,Environment.TickCount,a.visualProof,fromHost&&a.action=="reviewQuery")||liveObservation!=live||!busy||a.seq!=seq||paused))return;
      if(YieldToSpeech()||PossibleOnset()&&!await WaitForOnset(a.seq))return;
      if(a.seq!=seq||!busy||paused||permission!=modelRead||!ReplyScopeCurrent())return;
      var snapshot=modelView;
      bool changed=snapshot!=null&&!snapshot.Current();
      if(a.seq!=seq||!busy||paused||permission!=modelRead||snapshot!=modelView||!ReplyScopeCurrent(false))return;
      if(changed){
+       if(ReviewInterruptedRead(snapshot,permission))return;
        if(!OfferChangedPage(snapshot,null))End("模型回复时窗口或共享方式已改变，已停止");
        return;
      }
@@ -686,13 +1001,59 @@ partial class Dive {
        }catch(Exception e){if(token==seq&&draft==active)End(e.GetBaseException().Message);}
        return;
      }
+     if(a.action=="answer"&&a.missingField!=null&&activeLookup!=null&&EnvironmentTools.PublicField(a.missingField)&&
+        a.fromModel&&answerOnly&&launchQuestion==task&&snapshot!=null&&pending==null){
+       bool useful=fromHost&&a.verifiedPartial&&!a.copyable&&!a.verifiedSnapshot&&!a.clarifyLocation&&
+         a.lookupSpan==null&&a.lookupQuery==null&&activeLookup.lookup&&!activeLookup.continueTask&&
+         permission!=null&&!HostStopPending&&DraftText(a.message)&&a.message.Length<=360&&!SensitiveField(a.message);
+       HandoffTrace.Mark(useful?"agent-partial":"agent-clarify");
+       AskForDetail(activeLookup.objective,a.missingField,useful?a.message:null,useful);return;
+     }
+     if(a.action=="sources"||a.action=="openLink"){OfferSources(a,permission,snapshot);return;}
+     if(a.action=="requestApplication"){await RequestApplication(a,permission,snapshot);return;}
+     if(a.action=="requestWindow"){RequestWindow(a,permission,snapshot);return;}
+     if(a.action=="reobserve"){
+       if(!a.fromModel||!AgentRunning||answerOnly||!agentTask.Recover(permission,snapshot)){
+         End("无法在原授权范围内重新观察，未重复操作。");return;
+       }
+       await Reload(snapshot);return;
+     }
+     if(a.action=="clarify"){
+       if(!AgentRunning||answerOnly||!a.fromModel||snapshot==null||pending!=null){End("无法核对补充请求");return;}
+       agentTask.Ask(a.missingField,snapshot);return;
+     }
      if(a.action=="draft"||a.action=="draftPreview"){End("没有对应的待填写请求，已停止");return;}
      if(a.action=="wait"){
        if(offered==null||snapshot==null||pending!=null){End("无法核对等待请求，已停止");return;}
        await Reload(snapshot);return;
      }
+     if(a.action=="reviewQuery"||a.clarifyLocation){
+       var original=activeLookup;
+       if(!a.fromModel||!answerOnly||original==null||snapshot==null||launchQuestion!=task||
+          original.question!=task||pinned||pending!=null||input.Text.Length!=0){
+         End("无法核对原问题，未继续搜索");return;
+       }
+       if(a.clarifyLocation){AskForDetail(original.objective,"location");return;}
+       string nextCommand;
+       var alternate=WebSearch.Lookup(original.originalTerm,original.objective,out nextCommand,false,a.lookupQuery);
+       if(String.IsNullOrWhiteSpace(a.lookupQuery)||alternate==null||!alternate.After(original,a.lookupMethod,a.lookupGap)){
+         End("没有可核对的新搜索词，未重复查询。");return;
+       }
+       alternate.isolatedRewrite=fromHost&&a.isolatedRewrite&&permission!=null&&permission.DocumentOnly()&&
+         original==publicRead&&(alternate.SamePublicTopic(original)||a.equivalentTopic&&alternate.EquivalentDiscovery(original));
+       HandoffTrace.Mark(alternate.isolatedRewrite?"public-rewrite":
+         !fromHost||!a.isolatedRewrite?"rewrite-untrusted":permission==null||!permission.DocumentOnly()||original!=publicRead?
+         "rewrite-scope-changed":"rewrite-topic-review");
+       activeLookup=null;launchPage=null;launchQuestion=null;
+       ClearLaunchSource();requestGeneration++;task=nextCommand;BeginRoute(task);answerOnly=false;
+       StartLookup(++seq,alternate);return;
+     }
      if(answerOnly&&a.action!="answer"){End("本次只查看页面，未执行额外操作。");return;}
      owner=++seq;
+     if(a.fromModel&&a.action=="answer"&&a.lookupSpan!=null){
+       End("页面回复不能发起搜索，未联网。");
+       return;
+     }
      if(a.action=="answer"||a.action=="clear"||IsMark(a.action)){
        if(IsMark(a.action)&&MarkThenReference()){
          if(ReturningReference()>=0&&(a.fromModel||windowTrail==null||a.id<0)){
@@ -704,6 +1065,7 @@ partial class Dive {
          if(windowTrail!=null)windowTrail.SaveMark();
          Mark(marked.rect,a);FinishLeg(a.message);return;
        }
+       if(a.action=="answer"&&a.fromModel)ExecutionTrail.Record(a.message!=null&&a.message.StartsWith("请求失败")?"请求失败":"返回答复");
        last=Clip(last+"\n"+task+" → "+a.message);
        var earlier=requestedAnswer;
        bool keep=earlier!=null&&earlier.carrying&&earlier.source==snapshot&&
@@ -723,13 +1085,19 @@ partial class Dive {
      if(a.action=="switch"){
        if(offered==null)throw new InvalidOperationException("切换请求已过期");
        var destination=offered.Bind(a);
+       if(AgentRunning&&!agentTask.CanSwitchTo(destination)){
+         if(agentTask.Recover(permission,snapshot)){await Reload(snapshot);return;}
+         End("没有新的操作结果，已停止重复切换窗口。");return;
+       }
+       a.excerpt=ExcerptFor(a);
        pending=a;
-       status.Text="切换窗口 · "+destination.name;
+       status.Text="切换窗口 · "+destination.name+(a.excerpt==null?"":a.excerpt.Notice());
        BindSwitchPreview(a);
-       if(!confirmWindowChange&&Check("auto")&&destination.handle!=target&&ExplicitWindowSwitch(CurrentTask(),destination)){AfterDelay(seq);return;}
+       if(a.excerpt==null&&!(AgentRunning&&agentTask.Manual)&&!confirmWindowChange&&Check("auto")&&destination.handle!=target&&ExplicitWindowSwitch(CurrentTask(),destination)){AfterDelay(seq);return;}
      }else{
        var item=Resolve(a);
        if(a.fromModel&&RepeatsActivation(a,item,view)){
+         if(AgentRunning&&agentTask.Recover(permission,snapshot)){await Reload(snapshot);return;}
          End("已拦截重复操作，请核对上一步的结果");return;
        }
        bool goalAction=ControlGoal(a.action);
@@ -821,8 +1189,10 @@ partial class Dive {
          if(!await PreviewDrag(a,item,seq))return;
        }else Mark(item.rect,new Reply{action="preview"});
        pending=a;
+       ExecutionTrail.Record("核对操作目标");
+       LiveObservation.WatchNavigation(a,Environment.TickCount);
        if(a.validVoiceMark!=null)status.Text="请确认"+(goalAction?goalNames[a.action]:"点击")+"「"+item.name+"」 · "+a.message;
-       else if(!guarded&&Check("auto")&&SafeNavigation(a,item)){AfterDelay(seq,item);return;}
+       else if(!(AgentRunning&&agentTask.Manual)&&!guarded&&Check("auto")&&SafeNavigation(a,item)){AfterDelay(seq,item);return;}
        if(guarded||a.action=="fill")a.validControl=BindControlApproval(a,status.Text);
        if(mouseOption){
          ((CheckBox)bar.FindName("systemDrag")).IsChecked=false;
@@ -960,6 +1330,7 @@ partial class Dive {
  }
  static async void Confirm(bool manual=false,Reply automatic=null,CursorTravel preview=null){
    if(!busy)return;
+   if(AgentRunning&&agentTask.missing!=null)return;
    if(automatic!=null&&(manual||paused||pending!=automatic))return;
    // A quiet correction has already revoked this button. A late click
    // must not turn the preview into a different pause/resume prompt.
@@ -1005,7 +1376,8 @@ partial class Dive {
      if(pausedView!=null&&!pausedView.Current()){End("暂停期间页面或共享方式已改变，请重新下达指令");return;}
      ClearMarkers();Next(null,pausedView);return;
    }
-   if(pending==null||!manual&&automatic==null)return;
+   if(pending==null||!manual&&automatic==null||AgentRunning&&agentTask.Manual&&!manual)return;
+   if(pending.action=="sources"){if(manual&&automatic==null)await ConfirmSources(pending);return;}
    if(pending.action=="draftRetry"||draft!=null&&draft.RetryingRead){
      if(manual&&automatic==null&&draft!=null&&draft.RetryingRead)await draft.RetryRead();
      return;
@@ -1029,6 +1401,7 @@ partial class Dive {
      if(approval!=null&&approval.changing)return;
      if(!manual||automatic!=null||pending.seq!=seq||!Shown("controls")||
         approval==null||approval.preview==null||!approval.Current(seq))return;
+     if(!approval.SameScope()){End("应用确认范围已失效，未启动");return;}
      if(status.Text!=approval.prompt||!Object.Equals(Btn("approve").Content,"确认打开")){
        End("打开应用的确认内容已改变，未启动");return;
      }
@@ -1052,6 +1425,16 @@ partial class Dive {
    // consent. Do not activate the target or start a flight on a missed tick.
    bool systemDrag=PointerConsent(manual,Shown("controls"),Shown("systemDrag"),Check("systemDrag"));
    if(!CanApprovePreview(pending,manual,automatic,Shown("controls"),Check("auto"),systemDrag))return;
+   var watch=liveObservation;
+   if(watch!=null&&pending.fromModel&&pending.observed!=null){
+     var proposal=pending;
+     var stillApproved=ReviewGesture.CaptureFor(Btn("approve"));
+     if(stillApproved==null||!await watch.ConfirmNavigation(proposal,Environment.TickCount))return;
+     if(!busy||paused||pending!=proposal)return;
+     if(!stillApproved()||!CanApprovePreview(proposal,manual,automatic,Shown("controls"),Check("auto"),systemDrag)){
+       Pause("确认期间预览或输入已变化，未执行操作");return;
+     }
+   }
    if(pending.action=="selection"&&(batch==null||batch.displayed==null||!batch.displayed())){
      End("选区确认已过期或指令已变化，未填写当前目标");return;
    }
@@ -1069,6 +1452,18 @@ partial class Dive {
      catch(OperationCanceledException){if(ticket==seq)Pause("浏览器或输入已变化，请核对页面");}
      catch(Exception e){if(ticket==seq)End(e.Message);}
      return;
+   }
+   if(pending.excerpt!=null){
+     if(!manual||automatic!=null||!Shown("controls"))return;
+     if(!pending.excerpt.Live()||pending.validSwitchPrompt==null||!pending.validSwitchPrompt()){
+       End("跨窗口引用已过期或内容已改变，未切换");return;
+     }
+   }
+   if(pending.proposal!=null){
+     if(!manual||automatic!=null||!Shown("controls"))return;
+     if(!Object.Equals(Btn("approve").Content,"确认共享并切换")||!pending.proposal.Current()){
+       End("共享确认已失效，未切换");return;
+     }
    }
    if(!CheckPendingControl(pending,manual))return;
    var approvedRange=pending.action=="range"?pending.previewRange.Snapshot():null;
@@ -1093,6 +1488,7 @@ partial class Dive {
    if(pending.action=="selection"&&batch!=null)batch.review=null;
    if(confirmingWrite)Arm(0);
    var a=pending;pending=null;
+   ExecutionTrail.Record("核对执行条件");
    string command=CurrentTask();
    bool referenceAction=RefersToMark(command);
    Rect[] tabUpdate=null;
@@ -1174,7 +1570,10 @@ partial class Dive {
        }
        if(background!=null&&(leg+1>=route.Length||!Check("auto")))throw new Exception("未能切换窗口，已停止");
        CompleteRouteSwitch(destination,foreground,()=>GetForegroundWindow()==foreground&&
-         LastInput()==inputStamp&&CanCommit(token)&&a.validSwitchPrompt());
+         LastInput()==inputStamp&&CanCommit(token)&&a.validSwitchPrompt()&&
+         (a.proposal==null||a.proposal.Current()));
+       if(a.proposal!=null)a.proposal.Commit();
+       if(a.excerpt!=null&&AgentRunning){agentTask.Remember(a.excerpt);}
      }else{
        var x=Resolve(a);
        if(a.action=="fill"&&!confirmingWrite)throw new Exception("请先确认填写内容");
@@ -1185,7 +1584,7 @@ partial class Dive {
          if(token!=seq)return;
          if(!motionScope.Valid()||!CanCommit(token)){End("滑块操作可能已发出，请核对结果，已停止后续操作");return;}
          RetireMotion(token);
-         steps.Add("调节 "+x.name+" "+a.text);
+         steps.Add("调节 "+x.name+" "+a.text);Receipt("range","dispatched",AgentRunning?AgentTask.Anchor(x,view):null);
          confirmingWrite=false;
          if(leg<route.Length)FinishLeg("已调整 "+x.name+" 至 "+a.text);
          else if(a.fromModel)Next();
@@ -1332,7 +1731,7 @@ partial class Dive {
          if(token!=seq||navigating!=call)return;
          navigating=null;
        }
-       if(a.action!="fill")steps.Add(a.action+" "+x.name+" "+a.text);
+       if(a.action!="fill"){steps.Add(a.action+" "+x.name+" "+a.text);Receipt(a.action,a.action=="click"&&x.kind=="TabItem"?"verified":"dispatched",AgentRunning&&a.id>=0?AgentTask.Anchor(x,view):null);}
        if(review!=null){
          confirmingWrite=false;
          await ReviewActivation(review,token,dispatched);return;
@@ -1350,7 +1749,7 @@ partial class Dive {
        return;
      }
      if(leg<route.Length){FinishLeg((a.action=="key"||a.action=="click"&&Resolve(a).kind!="TabItem"?"已发出操作，请核对结果 · ":"已完成 · ")+CurrentTask());return;}
-     if(a.action=="click"&&steps.Count==1&&Navigation(Normal(task),view.controls)!=null&&Resolve(a).kind=="TabItem"){
+     if(!AgentRunning&&a.action=="click"&&steps.Count==1&&Navigation(Normal(task),view.controls)!=null&&Resolve(a).kind=="TabItem"){
        last=Clip(last+"\n"+task+" → 已选中 "+Resolve(a).name);End("已选中 "+Resolve(a).name);return;
      }
      status.Text="正在核对操作结果…";Arm(0);

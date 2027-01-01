@@ -14,18 +14,32 @@ partial class Dive {
  sealed class ReadSettings {
    readonly string model=opt.model,instructions=opt.custom;
    readonly int mode=Combo("vision").SelectedIndex;
+   readonly bool pixels=WatchPixels();
    readonly AppHost app=appHost;
    readonly BrowserHost front=browserHost;
    internal bool Current(){
-     return app==appHost&&front==browserHost&&model==opt.model&&instructions==opt.custom&&
+     return pixels==WatchPixels()&&app==appHost&&front==browserHost&&model==opt.model&&instructions==opt.custom&&
        mode==Combo("vision").SelectedIndex;
    }
  }
  // Bind the read before calling the provider. A later queue check must
  // not grant a new model permission to receive an earlier capture.
  sealed class PageRead {
+   internal SourceLink[] links,confirmedLinks; internal bool openOnly,evidenceOnly,boundOriginal;
+   internal uint sourceStamp; internal string routeKey;
+   internal bool displayOnly;
    internal readonly object receipt=new object();
-   internal readonly string command=task;
+   internal string command{get;private set;}
+   // Local routing may finish a prefix before handing the remainder to
+   // the agent. Retain the original pre-scan scope, including input epoch.
+   internal bool BindRemainder(string[] path,int completed){
+     if(completed<1||completed>=path.Length||command!=task||!Valid()||
+        command!=task||path!=route||completed!=leg||!Current())return false;
+     string remaining=String.Join("然后",path.Skip(completed));
+     if(String.IsNullOrWhiteSpace(remaining))return false;
+     command=task=remaining;
+     return true;
+   }
    readonly int ticket=seq,request=requestGeneration,edits=inputChanges;
    readonly ReadSettings settings=new ReadSettings();
    readonly IntPtr handle=target;
@@ -35,13 +49,25 @@ partial class Dive {
    readonly Shared other=background==null?null:CopyWindow(background);
    readonly Shared[] windows=shared.Select(CopyWindow).ToArray();
    readonly LaunchAudio audio=new LaunchAudio();
+   // System-wide mouse activity is not an edit to a read-only task.
+   // Only a bound public document may use this narrower validation.
+   readonly WebSearch document=publicRead;
+   internal bool DocumentOnly(){
+     return document!=null&&document==publicRead&&document==activeLookup&&answerOnly&&
+       launchQuestion==command&&command==task&&launchPage!=null&&launchPage==reviewedSearchWindow&&
+       handle==launchPage.handle&&process==launchPage.process&&writing==null&&background==null&&
+       !afterTransfer&&PublicLookup(document,true);
+   }
    internal readonly uint? stamp;
-   internal PageRead(uint? previous=null){stamp=previous;}
+   internal PageRead(uint? previous=null){stamp=previous;command=task;}
    internal bool Current(){
      return ticket==seq&&request==requestGeneration&&edits==inputChanges&&audio.Current();
    }
    internal bool SameScope(){
-     if(edits!=inputChanges||input.Text.Length!=0||!settings.Current()||
+     return edits==inputChanges&&input.Text.Length==0&&SameTargets();
+   }
+   internal bool SameTargets(){
+     if(!settings.Current()||
         handle!=target||process!=pid||fixedScope!=pinned||writing!=draft||
         windows.Length!=shared.Count||windows.Where((w,i)=>!SameWindow(w,shared[i])).Any())return false;
      return other==null?background==null:SameWindow(other,background);
@@ -53,7 +79,7 @@ partial class Dive {
    }
    internal bool Valid(bool checkStamp=true){
      return Current()&&busy&&!paused&&SameScope()&&
-       (!checkStamp||!stamp.HasValue||stamp.Value==browserHost.inputStamp());
+       (!checkStamp||!stamp.HasValue||stamp.Value==browserHost.inputStamp()||DocumentOnly());
    }
  }
  // Queue time starts after scanning. Only Approved runs on the UI thread.
@@ -64,19 +90,31 @@ partial class Dive {
    readonly PageRead read;
    internal object Receipt{get{return read.receipt;}}
    readonly uint stamp;
+   // Only this closed serializer can issue a text-only permit. A page
+   // cannot borrow it, even if the sequence number is identical.
+   internal readonly string intent;
+   readonly SwitchTargets plan;
+   internal bool Expired{get{return unchecked((uint)(Environment.TickCount-started))>=(intent==null?1500u:4000u);}}
+   internal static HostPage Plan(PageRead scope){
+     var query=new{seq,task,canResolveDate=true,hasRecentArea=recentArea!=null&&recentArea.Live(Environment.TickCount),agent=agentTask==null?null:agentTask.Frame("plan"),priorReadOnly=answeringDetail!=null&&(answeringDetail.readGoal||ReadingQuestion(answeringDetail.goal)),bindings=answeringDetail==null||agentTask==null?null:agentTask.Details(answeringDetail.goal),priorGoal=answeringDetail==null?null:answeringDetail.goal,missingField=answeringDetail==null?null:answeringDetail.field,model=opt.model,answerOnly,queryOnly=true,hasWindow=modelView!=null,canLaunch=requestedWindows.canLaunch,lookupPreview=requestedWindows.lookupPreview,queryPlanning=1,controls=new object[0]};
+     return new HostPage(scope,json.Serialize(query));
+   }
+   HostPage(PageRead scope,string line){read=scope;intent=line;plan=requestedWindows;}
    internal HostPage(PageRead scope=null){
      read=scope??new PageRead();stamp=read.stamp??browserHost.inputStamp();
    }
    internal bool Current(){
-     return unchecked((uint)(Environment.TickCount-started))<1500&&read.Current()&&CanCommit(ticket);
+     return !Expired&&read.Current()&&CanCommit(ticket);
    }
    internal bool Approved(){
+     if(intent!=null)return Current()&&read.Valid(false)&&command==task&&source==modelView&&
+       plan!=null&&plan==requestedWindows&&plan.planning&&!HostStopPending;
      if(!Current()||!read.Valid()||command!=task||source!=modelView)return false;
      if(source!=null&&!source.Current()||draft!=null&&!draft.Current())return false;
      if(background!=null){
        if(appHost==null||!SameWindow(background,appHost.identity(background.handle)))return false;
      }else if(target!=IntPtr.Zero&&source==null)return false;
-     return stamp==browserHost.inputStamp()&&Current()&&read.Valid(false)&&command==task&&source==modelView;
+     return (stamp==browserHost.inputStamp()||read.DocumentOnly())&&Current()&&read.Valid(false)&&command==task&&source==modelView;
    }
  }
  // StreamReader.ReadLine accepts a final unterminated line. A host crash
@@ -248,18 +286,25 @@ partial class Dive {
      }
      Disconnect();
    }
-   bool Authorized(HostPage page){
+   bool Authorized(HostPage page,string line){
+     if(page!=null&&page.intent!=null&&!Object.ReferenceEquals(line,page.intent))return false;
      if(page==null||!page.Current()||Closed)return false;
-     var check=ui.InvokeAsync(()=>!Closed&&page.Approved(),DispatcherPriority.Background);
+     var check=ui.InvokeAsync(()=>!Closed&&page.Approved(),page.intent==null?DispatcherPriority.Background:DispatcherPriority.Input);
      try{
        int start=Environment.TickCount;
        while(!check.Task.Wait(25)){
          // A priority stop can retire a page while the dispatcher is
-         // busy. Release the sender without waiting out the full second.
-         if(!Closed&&page.Current()&&unchecked((uint)(Environment.TickCount-start))<1000)continue;
+         // busy. Release the sender without waiting out the deadline.
+         // The editor can be serving an accessibility request. Keep the
+         // original text-only permit alive until its own deadline. Never
+         // lengthen the deadline for page sharing or replay a submission.
+         if(!Closed&&page.Current()&&(page.intent!=null||unchecked((uint)(Environment.TickCount-start))<1000))continue;
+         HandoffTrace.Mark(page.Expired?"commit-expired":!page.Current()?"commit-retired":"commit-ui-timeout");
          check.Abort();ObserveLateProvider(check.Task);return false;
        }
-       return check.Task.Result&&page.Current();
+       bool approved=check.Task.Result&&page.Current();
+       if(!approved)HandoffTrace.Mark("commit-rejected");
+       return approved;
      }catch(AggregateException){return false;}
    }
    // A synchronous pipe can stall in either WriteLine or Flush. The
@@ -294,10 +339,12 @@ partial class Dive {
          }
          if(item.token.HasValue){
            int token=item.token.Value;
-           if(!CanCommit(token)||!Authorized(item.page)||!CanCommit(token)){
+           if(!CanCommit(token)||!Authorized(item.page,item.text)||!CanCommit(token)){
              if(token==seq&&!Closed)ui.BeginInvoke(DispatcherPriority.Send,new Action(()=>{
                if(token==seq&&busy&&!paused&&!HostStopPending&&!Closed)
-                 End("发送前窗口、输入或共享条件已变化，或等待超时，未发送页面");
+                 End(item.page!=null&&item.page.intent!=null?
+                   (item.page.Expired?"指令排队超时，未发送指令":"输入、任务或共享设置已变化，或核对超时，未发送指令"):
+                   "发送前窗口、输入或共享条件已变化，或等待超时，未发送页面");
              }));
              continue;
            }
@@ -333,6 +380,7 @@ partial class Dive {
    return Task.FromResult(true);
  }
  static async void CloseDisconnectedHost(){
+   HandoffTrace.Mark("channel-closed");
    Stop();Mute();
    // Allow an interrupted drag to send cancel and button-up off the UI
    // thread before WPF shuts down the process. Do not wait indefinitely.

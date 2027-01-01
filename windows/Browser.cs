@@ -97,14 +97,44 @@ partial class Dive {
    }
    return false;
  }
+ // Only reconcile proven pointer jitter once, on the UI thread. The launch
+ // worker still requires the exact stamp accepted here.
+ static Func<uint,bool> CaptureSearchPointer(){
+   POINT origin;
+   var focus=GetForegroundWindow();
+   int excursions=pointerExcursions;
+   if(focus==IntPtr.Zero||MousePressed()||!GetCursorPos(out origin))return null;
+   return stamp=>{
+     POINT pos;
+     return excursions==pointerExcursions&&GetForegroundWindow()==focus&&!MousePressed()&&
+       GetCursorPos(out pos)&&!BeyondJitter(origin,pos)&&SamePixelMotion(pos,stamp)&&LastInput()==stamp;
+   };
+ }
+ // Reconcile only a move in the same foreground context, after ReadyForAction.
+ // Clicks, edits, scope changes and non-public actions keep the original gate.
+ static Func<uint,bool> CapturePublicMotion(){
+   var focus=GetForegroundWindow();
+   int epoch=nonMotionInputs;
+   if(focus==IntPtr.Zero||MousePressed())return null;
+   return stamp=>{
+     POINT pos;
+     return epoch==nonMotionInputs&&GetForegroundWindow()==focus&&!MousePressed()&&
+       GetCursorPos(out pos)&&SamePixelMotion(pos,stamp)&&LastInput()==stamp;
+   };
+ }
  sealed class BrowserHost {
-   internal bool worker;
+   internal Func<Func<uint,bool>> capturePublicMotion;
+   internal Func<Func<uint,bool>> capturePointer;
+   internal bool worker,settleSearch;
    internal int startLimit=4000;
-   internal Func<Task<string>> resolve=()=>Task.Run((Func<string>)DefaultBrowserPath);
+   internal Func<AddressSearch,ProcessStartInfo,string,Func<bool>,bool> address;
+   internal Func<System.Collections.Generic.HashSet<IntPtr>,string,string,Shared,Task<bool>> lateMatch;
+   internal Func<Task<string>> resolve=()=>Task.Run((Func<string>)CheckedBrowserPath);
    internal Action<int> arm=Arm;
    internal Func<int,Task<bool>> ready=ReadyForAction;
    internal Func<int,Task> delay=ms=>Task.Delay(ms);
-   internal Func<Shared> front=()=>WindowIdentity(FrontApp());
+   internal Func<Shared> front=BrowserForeground;
+   internal Func<Shared,bool> returnFocus=ReturnToResult;
    internal Func<uint> inputStamp=LastInput;
    internal Func<int,Task<string>> executable=id=>Task.Run(()=>ProcessImage(id));
    internal Func<IntPtr,int,Task<View>> inspect=(window,process)=>ReadPage(window,process,0);
@@ -195,25 +225,8 @@ partial class Dive {
    if(host.inputStamp()!=stamp){Pause("检测到输入，已暂停浏览器滚动");return;}
    Confirm(false,reply);
  }
- sealed class BrowserExitException:IOException {
-   internal BrowserExitException(int code):base("浏览器启动进程提前退出（代码 "+code+"），请核对窗口，未重复启动"){}
-   internal BrowserExitException():base("无法核对浏览器启动状态，请核对窗口，未重复启动"){}
- }
- static bool ObserveBrowserStart(Process process){
-   if(process==null)return false;
-   // A zero exit can hand the URL to an existing browser. Neither a
-   // handoff nor a running process proves navigation. Never retry here.
-   int code;
-   try{
-     if(!process.WaitForExit(350))return true;
-     code=process.ExitCode;
-   }catch(Exception){throw new BrowserExitException();}
-   if(code!=0)throw new BrowserExitException(code);
-   return true;
- }
- static BrowserHost browserHost=new BrowserHost{worker=true,start=info=>{
-   using(var process=Process.Start(info))return ObserveBrowserStart(process);
- }};
+ static BrowserHost browserHost=new BrowserHost{worker=true,settleSearch=true,capturePointer=CaptureSearchPointer,capturePublicMotion=CapturePublicMotion,
+   lateMatch=(previous,path,term,expected)=>Task.Run(()=>AddressSearch.UniqueLateResult(previous,path,term,expected)),start=ApplicationProcess.Start};
  static Reply BrowserNavigation(string command,View found){
    if(command!="打开设置"&&command!="打开帮助")return null;
    var item=UniqueNavigationTarget(found.controls,command.Substring(2));
@@ -222,6 +235,7 @@ partial class Dive {
    return RequestedNavigation(reply,item,command,found.controls)?reply:null;
  }
  static void BrowserPreview(int token){
+   HandoffTrace.Mark("launch-preview");
    var command=task;var host=browserHost;int request=requestGeneration,edits=inputChanges;
    var source=target;int process=pid;bool scope=pinned;
    int shown=Environment.TickCount;
@@ -246,7 +260,7 @@ partial class Dive {
    if(tail==null){End("请单独说“打开浏览器”，核对页面后再下达下一条指令");return;}
    if((tail.Length>0||search!=null)&&pinned){End("当前已固定共享窗口，请先改为跟随当前应用或单独说“打开浏览器”");return;}
    if(search!=null){
-     if(!manual||approval==null){PreviewSearch(token,search);return;}
+     if(approval==null||!manual&&!PublicLookup(search)){PreviewSearch(token,search);return;}
      if(!approval.Current()){End("搜索确认已失效，请重新指定");return;}
    }
    var host=browserHost;
@@ -258,16 +272,32 @@ partial class Dive {
    status.Text="准备打开默认浏览器…";
    try{
      host.arm(manual?0:250);
-     uint approvedAt=manual?host.inputStamp():0;
+     uint approvedAt=manual||approval!=null?host.inputStamp():0;
+     var motion=!manual&&approval!=null&&PublicLookup(search)&&host.capturePublicMotion!=null?host.capturePublicMotion():null;
+     var jitter=approval!=null&&host.capturePointer!=null?host.capturePointer():null;
      var audio=new LaunchAudio();
      Func<bool> approved=()=>host==browserHost&&host.inputStamp()==approvedAt&&audio.Current()&&
-       (!manual||(approval!=null?approval.Live():launchLive!=null&&launchLive()));
+       (approval!=null?approval.Live():!manual||launchLive!=null&&launchLive());
      var lookup=browserLookups.Run(host.resolve);
      if(!await ProviderReady(lookup,3000)){
        if(current())End("查询默认浏览器超时，请检查 Windows 默认应用设置");
        return;
      }
-     var path=await lookup;
+     string path;
+     try{path=await lookup;}
+     catch(BrowserAccessException denied){
+       // Only a failed preflight is safe to offer again. Preserve the
+       // original deadline and require a new explicit search approval.
+       if(!current())return;
+       if(approval==null||!manual||!audio.Current()||!approval.Current()||!CanCommit(token)){
+         if(current())End(denied.Message);return;
+       }
+       if(!current())return;
+       confirmingWrite=false;
+       PreviewSearch(++seq,search,approval,blocked:denied.Message);
+       ExecutionTrail.Record("等待浏览器就绪");
+       return;
+     }
      if(!current())return;
      if(!BrowserPath(path)){
        End(path==null?"无法识别默认浏览器，请在 Windows 默认应用中设置 HTTPS 的打开方式。":
@@ -278,36 +308,91 @@ partial class Dive {
      if(edits!=inputChanges||input.Text.Length!=0||source!=target||process!=pid||manual&&scope!=pinned){
        End("指令或窗口已变化，未启动浏览器");return;
      }
-     if(approval!=null&&(!approval.Current()||host.inputStamp()!=approvedAt)){
-       End("搜索确认后检测到输入或目标变化，未发送搜索词");return;
+     if(approval!=null){
+       if(!approval.Current()){End("搜索确认已过期或设置已变化，未发送搜索词");return;}
+       uint observed=host.inputStamp();
+       if(observed!=approvedAt){
+         if(motion!=null&&motion(observed)&&PublicLookup(search)){
+           HandoffTrace.Mark("launch-public-motion");approvedAt=observed;
+         }else if(jitter!=null&&jitter(observed))approvedAt=observed;
+         else{
+           if(YieldToSpeech())return;
+           if(!audio.Current()||!CanCommit(token)){End("语音已变化，未发送搜索词");return;}
+           confirmingWrite=false;
+           PreviewSearch(++seq,search,approval,true);return;
+         }
+       }
      }
      if(pinned&&tail.Length>0){End("当前已固定共享窗口，已停止");return;}
      if(!manual&&(pinned||!Check("auto"))){BrowserPreview(token);return;}
-     if(!manual)approvedAt=host.inputStamp();
+     if(!manual&&approval==null)approvedAt=host.inputStamp();
+     if(!manual&&search!=null&&!PublicLookup(search)){PreviewSearch(token,search);return;}
      // Dispatch once. Process.Start does not prove a page became visible.
-     var info=new ProcessStartInfo(path,search==null?"about:blank":search.url){
+     var address=search!=null&&search.useAddress?new AddressSearch():null;
+     if(address!=null&&!AddressSearch.Supported(path)){
+       End("暂不支持此浏览器的默认搜索。可明确指定搜索引擎，未发送搜索词。");return;
+     }
+     var info=new ProcessStartInfo(path,search==null?"about:blank":address==null?search.url:AddressSearch.Arguments(search.query)){
        UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(path)
      };
      if(YieldToSpeech())return;
      if(!approved()){End("浏览器确认已过期，或输入、语音已变化，未启动浏览器");return;}
      if(!CanCommit(token)){Pause("检测到新的语音，请核对后再打开浏览器");return;}
      bool sent;
+     HandoffTrace.Mark(manual?"launch-manual":"launch-auto");
+     HandoffTrace.Mark(search==null?"browser":search.question.Length==0?"search-only":"search-with-goal");
      var start=host.start;
-     try{sent=host.worker?await DispatchLaunch(token,edits,host.startLimit,false,()=>start(info),approved):start(info);}
+     try{
+       if(address==null)sent=host.worker?await DispatchLaunch(token,edits,host.startLimit,false,()=>start(info),approved):start(info);
+       else{
+         // The input stamp guards submission only. After the browser
+         // accepts, bind the result again before allowing any read.
+         Func<bool> observeOnly=()=>address.submitted&&search.question.Length>0&&
+           host==browserHost&&audio.Current()&&approval.Live();
+         ExecutionTrail.Record("等待结果页");
+         status.Text="正在等待浏览器显示匹配结果…";
+         if(host.address!=null)sent=host.address(address,info,search.query,approved);
+         else if(host.worker)sent=await DispatchLaunch(token,edits,8000,false,null,()=>approved()||observeOnly(),
+           valid=>address.Run(info,search.query,valid,start));
+         else sent=false;
+         if(!current())return;
+         if(address.AwaitingPage&&observeOnly()&&approval.Current()&&CanCommit(token)){
+           SearchSent(path,search,approval.delivery,null,address.priorWindows,(!manual||approval.includePublicRead)&&!launchTakeover);return;
+         }
+         if(!sent||search.question.Length>0&&!AddressSearch.Matches(address.source,search.query)){
+           End(address.dispatched?"已请求浏览器搜索，但未核对到匹配结果。未读页面，未重复提交。":"启动条件已改变，未提交搜索。",verifyResult:address.dispatched);return;
+         }
+         // Browser dispatch must never manufacture a new input stamp.
+       }
+     }
      catch(OperationCanceledException){if(current())End("启动条件已变化，请重新核对浏览器");return;}
-     catch(BrowserExitException e){if(current())End(e.Message,verifyResult:true);return;}
+     catch(LaunchExitException e){if(current())End(e.Message,verifyResult:true);return;}
      catch(TimeoutException){if(current())End("浏览器启动响应超时，可能已打开，请先核对。未重复启动。",verifyResult:true);return;}
      catch(LaunchBusyException e){if(current())End(e.Message,verifyResult:true);return;}
+     catch(Exception){
+       if(address==null)throw;
+       if(current())End(address.dispatched?"搜索可能已提交，请核对浏览器，未重复发送。":"无法发起默认搜索，已停止。",verifyResult:address.dispatched);
+       return;
+     }
      if(!current())return;
-     if(inputChanges!=edits||input.Text.Length!=0||source!=target||process!=pid||scope!=pinned||!approved()||!CanCommit(token)){
-       End("浏览器请求可能已发出，指令或窗口已变化，已停止后续操作",verifyResult:true);return;
+     bool reviewOnly=sent&&search!=null&&search.question.Length>0&&(manual||PublicLookup(search))&&audio.Current()&&approval.Current();
+     if(inputChanges!=edits||input.Text.Length!=0||source!=target||process!=pid||scope!=pinned||(!reviewOnly&&!approved())||!CanCommit(token)){
+       // A successful handoff can itself change foreground/input. A receipt
+       // does not authorize reading or acting in the newly opened window.
+       if(!sent){End("无法启动默认浏览器，请检查默认应用设置");return;}
+       if(tail.Length==0){
+         End(search==null?"已请求默认浏览器打开空白页":"已向默认浏览器发送"+search.providerName+"搜索请求");return;
+       }
+       End("已向浏览器发送请求，输入或窗口已变化，未继续操作",verifyResult:true);return;
      }
      if(sent&&search!=null&&!approval.Current()){
        End("搜索请求已发出，设置或目标已改变，未继续查看页面",verifyResult:true);return;
      }
-     if(sent&&search!=null)SearchSent(path,search,approval.delivery);
+     if(sent&&search!=null)SearchSent(path,search,approval.delivery,address==null?null:address.source,automatic:!manual||approval.includePublicRead);
      else if(sent)BrowserSent(path,tail);
      else End("无法启动默认浏览器，请检查默认应用设置");
+   }catch(BrowserAccessException error){
+     if(current())End(error.Message);
    }catch(MissingBrowserException){
      if(current())End("默认浏览器的程序文件不存在或不可访问，请修复浏览器或重新设置 HTTPS 默认应用。");
    }catch(LaunchBusyException){

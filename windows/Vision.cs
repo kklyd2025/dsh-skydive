@@ -23,7 +23,23 @@ partial class Dive {
    if(!GetWindowRect(h,out b)||b.right<=b.left||b.bottom<=b.top||IsIconic(h))throw new Exception("请恢复并重新选择目标窗口");
    return b.Bounds;
  }
+ // A probe never enters Encode, OCR, attachments or the model payload.
+ const int LocalVisualProbe=3;
+ static byte[] VisualDigest(D.Bitmap source){
+   using(var small=new D.Bitmap(source,96,54))
+   using(var hash=System.Security.Cryptography.SHA256.Create()){
+     var bytes=new byte[96*54*3];int pos=0;
+     for(int y=0;y<54;y++)for(int x=0;x<96;x++){
+       var c=small.GetPixel(x,y);
+       bytes[pos++]=c.R;bytes[pos++]=c.G;bytes[pos++]=c.B;
+     }
+     try{return hash.ComputeHash(bytes);}
+     finally{Array.Clear(bytes,0,bytes.Length);}
+   }
+ }
  class View {
+   internal byte[] localDigest;
+   internal bool unstable,limited;
    public Rect area;
    public List<Item> controls;
    public string image;
@@ -74,14 +90,24 @@ partial class Dive {
      }
    }
  }
- static async Task<View> Observe(IntPtr handle,int process,int mode,int? ticket=null){
-   var v=new View{area=Bounds(handle),controls=Scan(handle,process)};
+ static async Task<View> Observe(IntPtr handle,int process,int mode,int? ticket=null,bool watch=false,bool documentOnly=false,string expectedUrl=null,string excerpt=null){
+   var v=new View{area=Bounds(handle)};
+   v.controls=Scan(handle,process,expectedUrl:expectedUrl,documentOnly:documentOnly,incomplete:lost=>{if(lost)v.unstable=true;else v.limited=true;});
    if(ticket.HasValue&&ticket.Value!=seq)throw new OperationCanceledException();
+   if(expectedUrl!=null){
+     v.controls.RemoveAll(x=>!PublicOverlap(x,excerpt));
+     v.limited=true;
+   }
    if(mode==0)return v;
    if(A.FromHandle(handle).Current.ProcessId!=process)throw new Exception("窗口已更换");
    if(ticket.HasValue&&ticket.Value!=seq)throw new OperationCanceledException();
    using(var bmp=Capture(handle,v.area)){
      if(ticket.HasValue&&ticket.Value!=seq)throw new OperationCanceledException();
+     if(watch||mode==LocalVisualProbe)v.localDigest=VisualDigest(bmp);
+     if(mode==LocalVisualProbe){
+       if(Bounds(handle)!=v.area||A.FromHandle(handle).Current.ProcessId!=process)throw new OperationCanceledException();
+       return v;
+     }
      byte[] png=Encode(bmp);
      if(mode==2)v.image=Convert.ToBase64String(png);
      else await ReadText(v,png);

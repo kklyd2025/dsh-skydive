@@ -2,6 +2,4 @@
     - id: dsh-skydive
       name: dsh-skydive
       config:
-        provider: opencode
-        model: deepseek-v4.1-flash
         tray: true

@@ -201,6 +201,13 @@ partial class Dive {
    using(var b=new HiddenPeer()){
      a.Connect();
      b.Connect();
+     // WPF places both invisible popup fixtures at the origin on some
+     // desktops. Give only our own second peer a distinct, verifiable slot.
+     if(Bounds(a.window.handle)==Bounds(b.window.handle)){
+       if(!a.Alive()||!b.Alive()||!SetWindowPos(b.window.handle,IntPtr.Zero,480,40,0,0,0x215)||
+          !b.Alive()||Bounds(a.window.handle)==Bounds(b.window.handle))
+         throw new Exception("hidden peer placement");
+     }
      var list=new WindowNumbers{ticket=seq,until=DateTime.UtcNow.AddMinutes(1)};
      list.Describe(new[]{a.window,b.window}.ToList(),Bounds);
      var gate=new VoiceGate();

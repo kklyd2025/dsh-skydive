@@ -80,6 +80,7 @@ partial class Dive {
    return new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(AnimateBar?ms:0)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}};
  }
  static bool resultVisible;
+ static int clarifyAt=-1;
  static bool dismissing;
  static int visibilityTicket;
  static void ResetDismissal(){
@@ -151,6 +152,10 @@ partial class Dive {
    if(fileUndo!=null&&!fileUndo.Current(false)&&!(FileOrder.Undo(task)&&fileUndo.Current(true)))fileUndo=null;
  }
  static void UpdateBarContent(){
+   if(pending!=null&&pending.proposal!=null&&pending.proposal.Expired())End("共享确认已超时，未切换窗口");
+   if(AgentRunning&&agentTask.excerpt!=null&&!agentTask.excerpt.Live())agentTask.excerpt=null;
+   if(AgentRunning&&agentTask.Expired)End("补充时间已过，请重新指定任务。");
+   if(waitingDetail!=null&&!waitingDetail.Live())ExpireDetail();
    if(heardReview!=null&&!heardReview.Current())ForgetHeard();
    if(foundFiles!=null&&!foundFiles.Current())foundFiles=null;
    ExpireFileUndo();
@@ -182,10 +187,11 @@ partial class Dive {
    if((edit||warnMute&&latestPartial.Length==0)&&Shown("live"))Panel("live",false);
    if(!warnMute&&!edit&&!busy&&!options&&!confirm&&!resultVisible&&listener!=null&&!Shown("live"))Caption(VoiceCaption);
    bool listen=Shown("live");
-   bool active=busy&&!confirm&&!options&&!listen&&windowNumbers==null;
+   bool asking=AgentRunning&&agentTask.missing!=null;
+   bool active=busy&&!asking&&!confirm&&!options&&!listen&&windowNumbers==null;
    bool stoppable=busy||CanStopSpeech();
    input.CaretBrush=stoppable&&!edit?Brushes.Transparent:Brushes.Black;
-   bool show=options||confirm||windowNumbers!=null||warnMute||(!listen&&!busy&&resultVisible&&(!edit||draftingVoice||NeedsResultCheck()));
+   bool show=asking||options||confirm||windowNumbers!=null||warnMute||(!listen&&!busy&&resultVisible&&(!edit||draftingVoice||clarifyAt==seq||NeedsResultCheck()));
    if(edit&&paused&&busy&&!options&&windowNumbers==null)show=false;
    send.Margin=new Thickness(0,0,edit&&stoppable?5:0,0);
    // Stop cancels the task. Closing an open mic must remain a separate
@@ -208,8 +214,13 @@ partial class Dive {
    if(active){
      var caption=(TextBlock)bar.FindName("progress");var line=status.Text.Split('\n')[0];
      if(route.Length>1&&leg<route.Length)line=(leg+1)+" / "+route.Length+"   "+line;
+     if(modelDeadline!=null){
+       uint seconds=unchecked((uint)(Environment.TickCount-modelStartedAt))/1000;
+       if(seconds>=2)line="等待模型 "+seconds+" 秒 · "+line;
+     }
      if(caption.Text!=line){caption.Text=line;caption.BeginAnimation(UIElement.OpacityProperty,Ease(.4,1,140));}
    }
+   ExecutionTrail.Paint(active,show&&!options);
    if(show!=Shown("detail")){
      Panel("detail",show);
      if(show){
@@ -291,7 +302,15 @@ partial class Dive {
    var watch=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(75)};
    watch.Tick+=delegate{
      if(!bar.IsVisible)return;
-     if((!busy||waitingLaunch!=null)&&!pinned&&!followingSpeech)RememberApp();
+     if((!busy||waitingLaunch!=null)&&!pinned&&!followingSpeech){
+       RememberApp();
+       var review=waitingLaunch;
+       if(review!=null&&review.webQuestion&&!review.checking&&review.ReviewVisible()){
+         var front=GetForegroundWindow();
+         if(front!=hwnd)review.ObserveFront(front==recent&&Eligible(front)?WindowIdentity(front):null,Environment.TickCount);
+       }
+     }
+     if(refreshReview!=null)refreshReview.CheckReturn(Environment.TickCount);
      if(WatchingAnswer)WatchAnswer();
      WatchWriteTail();
      if(draft!=null)draft.WatchPreview();

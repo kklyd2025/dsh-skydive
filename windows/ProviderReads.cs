@@ -53,7 +53,13 @@ partial class Dive {
  }
  static Task<View> ReadPage(IntPtr handle,int process,int mode){
    int token=seq;
-   return ReadForRequest(handle,()=>Observe(handle,process,mode,token),token);
+   bool watch=mode>0&&WatchPixels();
+   if(mode==LocalVisualProbe&&!watch)throw new OperationCanceledException();
+   bool document=mode==0&&publicRead!=null&&publicRead==activeLookup&&answerOnly&&
+     launchPage!=null&&launchPage.handle==handle&&launchPage.process==process&&launchQuestion==task;
+   var link=document?publicRead.observedUrl:null;
+   var excerpt=document?publicRead.publicExcerpt:null;
+   return ReadForRequest(handle,()=>Observe(handle,process,mode,token,watch,document,link,excerpt),token);
  }
  static Task<T> WindowReadAsync<T>(IntPtr handle,Func<Task<T>> read){
    return ReadForRequest(handle,read,seq);

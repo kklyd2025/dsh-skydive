@@ -41,6 +41,28 @@ partial class Dive {
    var a=Screen.FromHandle(w.handle).WorkingArea;
    return new Rect(a.Left,a.Top,a.Width,a.Height);
  }
+ // Preserve a normal window's size where possible, including on displays
+ // with negative coordinates. Ignore the invisible resize border.
+ static Rect FitLaunch(Rect box,Rect area){
+   if(box.Width<=0||box.Height<=0||area.Width<=0||area.Height<=0)return box;
+   if(box.Left>=area.Left-8&&box.Top>=area.Top&&box.Right<=area.Right+8&&box.Bottom<=area.Bottom+8)return box;
+   double width=Math.Min(box.Width,area.Width),height=Math.Min(box.Height,area.Height);
+   return new Rect(Math.Max(area.Left,Math.Min(box.Left,area.Right-width)),
+     Math.Max(area.Top,Math.Min(box.Top,area.Bottom-height)),width,height);
+ }
+ static void FitNewForeground(LaunchWait wait,Shared w){
+   if(wait.priorWindows==null||wait.priorWindows.Contains(w.handle)||GetForegroundWindow()!=w.handle||
+      launchTakeover||MousePressed()||!Eligible(w.handle)||!IsWindowEnabled(w.handle))return;
+   var state=new Placement{size=Marshal.SizeOf(typeof(Placement))};
+   Box b;
+   if(!GetWindowPlacement(w.handle,ref state)||state.show!=1||!GetWindowRect(w.handle,out b))return;
+   var box=new Rect(b.left,b.top,b.right-b.left,b.bottom-b.top);
+   var goal=FitLaunch(box,WorkArea(w));
+   if(goal==box||!SameWindow(w,WindowIdentity(w.handle))||GetForegroundWindow()!=w.handle||MousePressed())return;
+   // No activation, no Z order changes and no synchronous cross-process wait.
+   HandoffTrace.Mark(SetWindowPos(w.handle,IntPtr.Zero,(int)goal.X,(int)goal.Y,(int)goal.Width,(int)goal.Height,0x4214)
+     ?"launch-fit-request":"launch-fit-denied");
+ }
  static Tile TileFor(Shared w,Rect work,string side){
    var placement=Snapshot(w);var r=Bounds(w.handle);
    var goal=work;

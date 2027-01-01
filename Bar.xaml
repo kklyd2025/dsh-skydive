@@ -25,7 +25,7 @@
 <Border.Effect><DropShadowEffect ShadowDepth="2" BlurRadius="12" Opacity="0.24"/></Border.Effect>
 <DockPanel LastChildFill="True">
 <Button Name="stop" DockPanel.Dock="Right" Background="#3B3B3E" Width="24" MinWidth="24" Height="24" Margin="0,0,3,0" Visibility="Collapsed" ToolTip="停止" AutomationProperties.Name="停止"><Border Background="#FCFCFC" CornerRadius="1.5" Width="9" Height="9"/></Button>
-<Button Name="send" Visibility="Collapsed" DockPanel.Dock="Right" Content="↑" FontSize="18" Foreground="White" Background="#232328" ToolTip="发送"/>
+<Button Name="send" AutomationProperties.Name="发送" AutomationProperties.AcceleratorKey="Ctrl+Enter" Visibility="Collapsed" DockPanel.Dock="Right" Content="↑" FontSize="18" Foreground="White" Background="#232328" ToolTip="发送"/>
 <Button Name="mic" DockPanel.Dock="Right" Foreground="#36363B" ToolTip="连续语音 · Ctrl + D">
 <Path Data="M 6,1 C 3,1 3,5 3,6 L3,8 A3,3 0 0 0 9,8 L9,4 Q9,1 6,1 M1,8 C1,15 11,15 11,8 M6,13 L6,15 M4,15 L8,15" Width="11" Height="14" Stretch="Uniform" Stroke="#35353A" StrokeThickness="1.1" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
 </Button>
@@ -51,10 +51,11 @@
 <Path Stretch="Uniform" Fill="#F0DFDFE1" Data="M 12,1 C 14,-1 18,1 19,3 C 22,3 24,6 24,9 C 27,12 26,15 24,17 C 25,21 21,23 18,23 C 16,27 11,27 9,24 C 5,25 2,22 2,19 C -1,17 -1,13 1,11 C 0,7 3,5 6,5 C 7,2 9,1 12,1Z"/>
 </Grid>
 <Border Background="#F6DDDDE0" CornerRadius="14" Margin="0,7,0,0" Padding="10,6" MaxWidth="380">
+<StackPanel><TextBlock Name="activityTrail" Visibility="Collapsed" Foreground="#334975" FontSize="11" Margin="0,0,0,4" TextWrapping="Wrap"/>
 <StackPanel Orientation="Horizontal">
 <Path Stroke="#626266" StrokeThickness="1" Width="12" Height="12" Data="M1,10 A5.5,5.5 0 1 1 11,10 M6,7 L4,3 M5,7 A1,1 0 1 1 7,7 A1,1 0 1 1 5,7" Margin="0,0,6,0"/>
 <TextBlock Name="progress" Foreground="#212123" FontSize="11" Text="正在处理" MaxWidth="330" TextTrimming="CharacterEllipsis"/>
-</StackPanel></Border></StackPanel>
+</StackPanel></StackPanel></Border></StackPanel>
 <Border Name="live" Grid.Row="2" CornerRadius="16" Padding="12,5" Background="#F6DDDDE0" Visibility="Collapsed" Margin="0,7,0,0" HorizontalAlignment="Center" MaxWidth="402">
 <DockPanel><StackPanel Name="meter" Orientation="Horizontal" Height="21" VerticalAlignment="Center" Margin="0,0,8,0"/>
 <ScrollViewer Name="speechTail" MaxHeight="40" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" Focusable="False">
@@ -71,6 +72,7 @@
 <TextBlock Name="brand" Text="Skydive" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
 </DockPanel>
 
+<TextBlock Name="detailTrail" Visibility="Collapsed" Foreground="#334975" Margin="6,4,6,0" FontSize="11" TextWrapping="Wrap"/>
 <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="130"><TextBlock Name="status" Text="" Foreground="#242427" TextWrapping="Wrap" Margin="6,7,6,9"/></ScrollViewer>
 <Button Name="editHeard" Content="编辑原句" Visibility="Collapsed" HorizontalAlignment="Right" Foreground="#334975" Margin="0,0,0,8" ToolTip="仅复制到指令框，不执行"/>
 <StackPanel Name="controls" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,8">
@@ -80,6 +82,7 @@
 <StackPanel Name="options" Visibility="Collapsed" Margin="6,4,6,10">
 <TextBlock Text="窗口共享范围" Margin="0,3"/>
 <ComboBox Name="vision" SelectedIndex="0"><ComboBoxItem Content="只发送控件名称"/><ComboBoxItem Content="控件 + 本机 OCR 识别的文字"/><ComboBoxItem Content="控件 + 窗口截图（保存在 DSH 附件并发给模型）"/></ComboBox>
+<CheckBox Name="watchPixels" Content="本次运行在本机核对画面变化（OCR / 截图）" Foreground="#242426" Margin="0,4,0,0" IsChecked="False" ToolTip="等待模型或导航确认时，重复采样已共享的目标窗口。额外画面只在本机比较，不保存、不上传。仅控件模式不采样。"/>
 <TextBlock Text="DSH 模型 · 图片模式需要视觉模型" Margin="0,5,0,3"/>
 <ComboBox Name="models"/>
 <TextBlock Text="操作速度" Margin="0,5,0,3"/>
@@ -101,7 +104,7 @@
 <TextBox Name="custom" MaxLength="1500" Height="50" TextWrapping="Wrap" AcceptsReturn="True" Padding="5"/>
 <CheckBox Name="read" Foreground="#242426" Margin="0,7" Content="朗读回答"/>
 <CheckBox Name="voiceDraft" Foreground="#242426" Margin="0,0,0,7" Content="语音只写草稿 · 核对后手动发送" ToolTip="不用先说“输入”。可随时说停止、暂停或关闭麦克风。"/>
-<CheckBox Name="auto" IsChecked="True" Foreground="#242426" Content="自动导航 · 标签、滚动、导航按钮、指定窗口和默认浏览器"/>
+<CheckBox Name="auto" ToolTip="公开查询可按需使用已授权的 Windows 位置，仅提交邻近城市名。离线城市表改编自 GeoNames https://www.geonames.org/ · CC BY 4.0 https://creativecommons.org/licenses/by/4.0/" IsChecked="True" Foreground="#242426" Content="自动导航 · 标签、滚动、导航按钮、指定窗口、默认浏览器和公开查询（只读正文与来源）"/>
 <Button Name="guideOpen" HorizontalAlignment="Left" Foreground="#334975" Content="重新查看使用引导"/>
 <WrapPanel Margin="0,6,0,0"><Button Name="clear" Foreground="#222" Content="清除标注"/><Button Name="reset" Foreground="#222" Content="新对话"/><Button Name="quit" Foreground="#222" Content="退出"/><Button Name="save" Content="保存设置" Background="#334975"/></WrapPanel>
 </StackPanel>

@@ -9,9 +9,20 @@ $work=(New-Item -ItemType Directory -Path (Join-Path $scratch.FullName $runName)
 try{
 $live="$work/plugin"
 $repair="$root/windows/repair-plus.ps1"
-$rc='0.8.35-rc.8'
+$rc='0.8.35-rc.19'
 $pins=@{
- $rc='CBBB3722AD531311142F47C00F7BF8F904DE2ACD785F8BEBCA44C2D6002F0977'
+ $rc='4D1C3F181341AB8272C2B347392CA51EDE7A9E87EA079757A0A2F75DF5FFD8A3'
+ '0.8.35-rc.18'='B137840F1B8178335DC1F1E4DCD29E145B8A9C360D89B6F4F1083A5F7E4A983B'
+ '0.8.35-rc.17'='4FADF12D4C3D6350D44D882643A48465192DF5E551B4013C4B16368C3ED53222'
+ '0.8.35-rc.16'='6C7262FB340D7C1E7AF07D84D77628578D682E996E9D800AAF9EADFC4A0685AD'
+ '0.8.35-rc.15'='D3EC7729BA50FB31847BC212229FD611598D9E8D0F15F7811732E7AEA087A5CD'
+ '0.8.35-rc.14'='2AF77DB439F6CEF3A0816D7395874DBDA70A3102944BC5108F868EA887142D95'
+ '0.8.35-rc.13'='29D47571A2B56EF5AAB8552B5F8FBE68099149E2DA82FD637F4F54A901DF5F25'
+ '0.8.35-rc.12'='990B7E73D2BB962DCC43BC28C78FDD746504CB38C437254476BA0812E2B649C7'
+ '0.8.35-rc.11'='DDF46F2103F12AFC208D8DCD78F034E03513FCA36F5F4750A0EDACFCC3D5B8C0'
+ '0.8.35-rc.10'='A1DFB66EC33BB09AB2CCCBFAE3265D0BE3EC7A092B21A36350295A71F58FADDF'
+ '0.8.35-rc.9'='4C54BE9E41B06C3A58C32628B4AFF78CA751DAA55F590FEFFB62ACAC52BB7299'
+ '0.8.35-rc.8'='CBBB3722AD531311142F47C00F7BF8F904DE2ACD785F8BEBCA44C2D6002F0977'
  '0.8.35-rc.7'='8E736E7F1693827053A96B0213B9926F1B4A9109F07CBEEA7F45BADFFECDE1D1'
  '0.8.34'='71E19521FA004235B0E56FE4A4B4766EE855D6C19FDA8B967366F5CE030026C7'
  '0.8.35-rc.2'='79022218C93F9B3D32ADD260F28B2D39E23CACA3E44B9EA4FB64002772E611C4'
@@ -46,7 +57,7 @@ if($OfflineInstall){
  Push-Location $profile
  try{
   $previous='empty'
-  foreach($version in $rc,'0.8.34',$rc,'0.8.35-rc.5',$rc,'0.8.35-rc.7',$rc){
+  foreach($version in $rc,'0.8.34',$rc,'0.8.35-rc.5',$rc,'0.8.35-rc.7',$rc,'0.8.35-rc.8',$rc,'0.8.35-rc.9',$rc,'0.8.35-rc.10',$rc,'0.8.35-rc.11',$rc,'0.8.35-rc.12',$rc,'0.8.35-rc.13',$rc,'0.8.35-rc.14',$rc,'0.8.35-rc.15',$rc,'0.8.35-rc.16',$rc,'0.8.35-rc.17',$rc,'0.8.35-rc.18',$rc){
    $tgz="$root/test-output/dsh-skydive-plus-$version.tgz"
    if((Get-FileHash -LiteralPath $tgz).Hash -cne $pins[$version]){throw 'Archive changed'}
    npm.cmd install @flags --save-exact $tgz
@@ -103,7 +114,7 @@ if($OfflineInstall){
 }
 $archive="$root/test-output/dsh-skydive-plus-$rc.tgz"
 $opts=@{Archive=$archive;Sha512=(Get-FileHash $archive -Algorithm SHA512).Hash;PluginRoot=$live}
-foreach($version in '0.8.34','0.8.35-rc.2','0.8.35-rc.5','0.8.35-rc.7'){
+foreach($version in '0.8.34','0.8.35-rc.2','0.8.35-rc.5','0.8.35-rc.7','0.8.35-rc.8','0.8.35-rc.9','0.8.35-rc.10','0.8.35-rc.11','0.8.35-rc.12','0.8.35-rc.13','0.8.35-rc.14','0.8.35-rc.15','0.8.35-rc.16','0.8.35-rc.17','0.8.35-rc.18'){
  Copy-Item -LiteralPath "$work/$version" -Destination $live -Recurse
  $refused=$false
  try{& $repair @opts -Repair|Out-Null}catch{if($_.Exception.Message -notlike '*version mismatch*'){throw};$refused=$true}

@@ -2,7 +2,7 @@
 param([switch]$VerifyOnly,[switch]$PackageChecksOnly)
 $ErrorActionPreference='Stop'
 if($PackageChecksOnly -and !$VerifyOnly){throw 'PackageChecksOnly requires VerifyOnly'}
-$version='0.8.35-rc.8'
+$version='0.8.35-rc.97'
 $archiveName="dsh-skydive-plus-$version.tgz"
 $target=Join-Path $PSScriptRoot "test-output/$archiveName"
 if(!$VerifyOnly -and (Test-Path -LiteralPath $target)){

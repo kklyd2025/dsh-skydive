@@ -2602,7 +2602,7 @@ partial class Dive {
      }
      previousOutput.WriteLine("PASS browser approval rejected changed prompt, button, edit undo, scope and request");
      var resolveOriginal=fake.resolve;
-     foreach(var cause in new[]{"input","expired","missing"}){
+     foreach(var cause in new[]{"input","expired","missing","access"}){
        uint userInput=9;
        bool live=true;
        fake.inputStamp=()=>userInput;
@@ -2613,10 +2613,11 @@ partial class Dive {
        Confirm(true);
        if(cause=="input")userInput++;
        if(cause=="expired")live=false;
-       if(cause=="missing")lookup.SetException(new MissingBrowserException());
+       if(cause=="access")lookup.SetException(new BrowserAccessException(BrowserAccess.Elevated));
+       else if(cause=="missing")lookup.SetException(new MissingBrowserException());
        else lookup.SetResult(exe);
        LayoutPump(50);
-       if(busy||pending!=null||launches!=1||!status.Text.Contains(cause=="missing"?"不可访问":"未启动"))
+       if(busy||pending!=null||launches!=1||!status.Text.Contains(cause=="access"?"管理员权限":cause=="missing"?"不可访问":"未启动"))
          throw new Exception("manual lookup invalidation "+cause+" "+status.Text);
      }
      fake.resolve=resolveOriginal;fake.inputStamp=()=>0;
@@ -2687,19 +2688,26 @@ partial class Dive {
      foreach(int code in new[]{0,27}){
        var probe=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /c exit "+code){
          UseShellExecute=false,CreateNoWindow=true,WindowStyle=System.Diagnostics.ProcessWindowStyle.Hidden};
+       try{
+         if(!ApplicationProcess.Start(probe)||code!=0)throw new Exception("isolated launch wrong code");
+       }catch(LaunchExitException error){
+         if(code==0||!error.Message.Contains("代码 27"))throw;
+       }
        using(var child=System.Diagnostics.Process.Start(probe)){
          if(!child.WaitForExit(3000))throw new Exception("exit fixture timeout");
          try{
-           if(!ObserveBrowserStart(child)||code!=0)throw new Exception("exit status was ignored");
-         }catch(BrowserExitException e){
+           if(ApplicationProcess.Observe(child.Handle)!=ApplicationProcess.State.Returned||code!=0)throw new Exception("exit status was ignored");
+         }catch(LaunchExitException e){
            if(code==0||!e.Message.Contains("代码 27"))throw;
          }
        }
      }
      using(var self=System.Diagnostics.Process.GetCurrentProcess()){
-       if(!ObserveBrowserStart(self)||ObserveBrowserStart(null))throw new Exception("running or missing process");
+       if(ApplicationProcess.Observe(self.Handle)!=ApplicationProcess.State.Running||ApplicationProcess.Observe(IntPtr.Zero)!=ApplicationProcess.State.Delegated)throw new Exception("running or missing process");
      }
-     previousOutput.WriteLine("PASS hidden exit probes 0,27, running and missing process");
+     if(!ApplicationProcess.Accept(true,IntPtr.Zero)||ApplicationProcess.Accept(false,IntPtr.Zero))
+       throw new Exception("Shell delegation lost dispatch status");
+     previousOutput.WriteLine("PASS common launch lifecycle: 0, 27, running, delegated and denied");
      CheckBrowserWorker(fake,previousOutput);
      CheckBrowserHandoff(fake,exe,previousOutput);
      CheckBrowserConflict(fake);
@@ -2737,8 +2745,40 @@ partial class Dive {
    status=(System.Windows.Controls.TextBlock)bar.FindName("status");opt.read=false;
    var auto=(System.Windows.Controls.CheckBox)bar.FindName("auto");
    const string exe=@"C:\Program Files\Browser\chrome.exe";
+   if(EnvironmentTools.Nearest(48.8566,2.3522,150)!="Paris"||
+      EnvironmentTools.Nearest(-33.8688,151.2093,50)!="Sydney"||
+      EnvironmentTools.Nearest(0,0,20)!=null||EnvironmentTools.Nearest(48.86,2.36,6000)!=null)
+     throw new Exception("offline city index");
+   int probes=0;
+   Func<System.Threading.CancellationToken,Task<EnvironmentFact>> provide=ct=>{
+     System.Threading.Interlocked.Increment(ref probes);
+     return Task.FromResult(new EnvironmentFact("location","Paris","device"));
+   };
+   if(EnvironmentTools.Resolve("subject",()=>true,provide).Result!=null||
+      EnvironmentTools.Resolve("location",()=>false,provide).Result!=null||probes!=0)throw new Exception("unrequested probe");
+   var match=EnvironmentTools.Resolve("location",()=>true,provide);
+   LayoutPump(200);
+   if(!match.IsCompleted||match.Result==null||match.Result.value!="Paris"||probes!=1)throw new Exception("environment result");
+   var deniedContext=EnvironmentTools.Resolve("location",()=>true,ct=>Task.FromResult(new EnvironmentFact("location",null,"denied")));
+   LayoutPump(180);
+   if(!deniedContext.IsCompleted||deniedContext.Result.source!="denied"||deniedContext.Result.value!=null)throw new Exception("device denied");
+   bool liveContext=true;
+   var lateContext=new TaskCompletionSource<EnvironmentFact>();
+   var canceled=EnvironmentTools.Resolve("location",()=>liveContext,ct=>lateContext.Task);
+   liveContext=false;LayoutPump(150);
+   lateContext.SetResult(new EnvironmentFact("location","Sydney","device"));
+   if(!canceled.IsCompleted||canceled.Result!=null)throw new Exception("late location delivery");
+   Console.WriteLine("PASS offline device city matching, unsupported fields, low confidence and cancelled request");
    const string simple="打开浏览器，然后用百度搜索 C++ & WPF #4";
    const string shortBaidu="用百度搜索 C++ 教程";
+   foreach(var phrase in new[]{"用必应搜索一下北京的天气","打开浏览器然后搜索一下 北京的天气","用百度搜索 一下北京的天气","上网搜一下北京的天气"}){
+     var parsed=WebSearch.Parse(phrase);
+     if(parsed==null||parsed.query!="北京的天气"||(parsed.useAddress?parsed.url!=null:!parsed.url.EndsWith(Uri.EscapeDataString("北京的天气"))))
+       throw new Exception("search filler in URL "+phrase);
+   }
+   if(WebSearch.Parse("用必应搜索一下")!=null||WebSearch.Parse("用百度搜索一下子").query!="一下子"||
+      WebSearch.Parse("用必应搜索“一下”").query!="“一下”"||WebSearch.Parse("用必应搜索天气一下").query!="天气一下")
+     throw new Exception("literal search changed");
    const string heardBing="用碧莹搜索青岛地铁";
    const string cleanBing="用必应搜索青岛地铁";
    if(WebSearch.Parse(heardBing)!=null||BrowserIntent(heardBing)||WebSearch.Suggest(heardBing)!=cleanBing||
@@ -2763,14 +2803,14 @@ partial class Dive {
      throw new Exception("continuation was taken from a prefix or a quote");
    const string shortUrl="https://www.baidu.com/s?wd=C%2B%2B%20%E6%95%99%E7%A8%8B";
    const string question="总结前三条结果";
-   const string combined="用浏览器搜索 Windows 11，然后"+question;
+   const string combined="用必应搜索 Windows 11，然后"+question;
    const string bing="https://www.bing.com/search?q=Windows%2011";
    const string baidu="https://www.baidu.com/s?wd=C%2B%2B%20%26%20WPF%20%234";
    foreach(var wording in new[]{combined,"打开浏览器搜索 Windows 11 并总结前三条结果",
        "请你打开默认浏览器接着必应搜一下 Windows 11 再总结前三条结果",
        "请帮我在浏览器里用 Bing 搜索 Windows 11，然后总结前三条结果。"}){
      var query=WebSearch.Parse(wording);
-     if(query==null||query.url!=bing||query.question!=question||!BrowserIntent(wording)||
+     if(query==null||(wording.StartsWith("打开浏览器搜索")?!query.useAddress||query.url!=null:query.url!=bing)||query.question!=question||!BrowserIntent(wording)||
         BrowserEndpoint(wording)||!UnclearSpeech(wording,.69)||UnclearSpeech(wording,.95))
        throw new Exception("search parsing "+wording);
    }
@@ -2796,7 +2836,9 @@ partial class Dive {
    if(RevisionTail("用百度搜索例子不对改成点击提交")!=null||BrowserIntent("搜索上海天气")||
       BrowserIntent("输入用百度搜索天气"))throw new Exception("search changed task");
    foreach(var literal in new[]{"中文 查询","100% #2 &a=b+@","a   b","\"alpha, beta\"","杭州 ☂ 🌤",new string('词',256)}){
-     var query=WebSearch.Parse("用浏览器搜索 "+literal);
+     var direct=WebSearch.Parse("用浏览器搜索 "+literal);
+     if(direct==null||!direct.useAddress||direct.url!=null||direct.query!=literal)throw new Exception("default provider");
+     var query=WebSearch.Parse("用必应搜索 "+literal);
      var uri=query==null?null:new Uri(query.url);
      if(uri==null||uri.Host!="www.bing.com"||uri.AbsolutePath!="/search"||uri.Fragment!=""||
         !uri.Query.StartsWith("?q=")||uri.Query.Contains("&")||query.url.IndexOfAny(new[]{' ','"','\\'})>=0||
@@ -2852,6 +2894,825 @@ partial class Dive {
    Func<bool> sent=()=>transcript.ToString().Contains("\"controls\":");
    try{
      Console.SetOut(transcript);browserHost=fake;appHost=app;
+     var savedStart=fake.start;
+     reset();steps.Clear();target=front.handle;pid=front.process;shared.Clear();shared.Add(CopyWindow(front));
+     reset();submit(combined);
+     var savedExpiry=reviewingSearch.until;
+     fake.resolve=()=>Task.FromException<string>(new BrowserAccessException(BrowserAccess.Unknown));
+     Confirm(true);LayoutPump(20);
+     if(!busy||launches!=0||reads!=0||reviewingSearch==null||!reviewingSearch.Displayed()||
+        reviewingSearch.until!=savedExpiry||!status.Text.Contains("未提交搜索"))throw new Exception("preflight recovery "+status.Text);
+     fake.resolve=resolve;Confirm(false);LayoutPump(10);
+     if(launches!=0)throw new Exception("automatic retry");
+     Confirm(true);LayoutPump(25);
+     if(launches!=1||waitingLaunch==null||!paused||reads!=0)throw new Exception("preflight resume "+status.Text);
+     output.WriteLine("PASS denied browser preflight, same deadline, manual retry once, no result read");
+     reset();steps.Clear();target=front.handle;pid=front.process;shared.Clear();shared.Add(CopyWindow(front));
+     var secondApp=new Shared{handle=new IntPtr(489),process=80,name="表格窗口"};
+     var originalFind=app.namedWindows;
+     var alternatives=new System.Collections.Generic.List<Shared>{CopyWindow(secondApp)};
+     app.namedWindows=label=>alternatives;
+     task="将表格窗口中的报表按时间整理";BeginRoute(task);
+     agentTask=new AgentTask();agentTask.Begin(task,false);
+     busy=true;paused=false;answerOnly=false;
+     agentTask.scope=new PageRead();
+     view=ReviewPage("合计 352","验证码 000","隐藏字段");
+     view.controls[0].kind=view.controls[1].kind="Text";
+     var originalSource=new Observation();
+     var quoteRequest=new Reply{fromModel=true,observed=originalSource,appLabel="表格窗口",carryRoute=Guid.NewGuid().ToString()};
+     foreach(int invalid in new[]{1,2,3}){
+       quoteRequest.carryId=invalid;
+       try{ExcerptFor(quoteRequest);throw new Exception("invalid reference accepted");}
+       catch(InvalidOperationException){}
+     }
+     quoteRequest.carryId=0;
+     RequestWindow(quoteRequest,agentTask.scope,originalSource);
+     if(pending==null||pending.excerpt==null||!status.Text.Contains("合计 352")||agentTask.excerpt!=null)
+       throw new Exception("excerpt not held for click "+status.Text);
+     var frozen=pending.excerpt;
+     var demo=new[]{new SourceLink{id=4,url="https://one.example/abc"},new SourceLink{id=7,url="https://two.example/doc"},new SourceLink{id=9,url="https://one.example/doc"}};
+     if(ChooseSources(demo,new[]{4})==null||DisplaySource(demo,2)!=demo[1].url||DisplaySource(demo,0)!=null||
+        DisplaySource(demo,4)!=null||DisplaySource(null,1)!=null)throw new Exception("original binding");
+     foreach(var badUrl in new[]{"https://one.example/login","https://one.example/download/file","https://one.example/page?token=q","https://one.example/report.exe"})
+       if(DisplaySource(new[]{new SourceLink{id=1,url=badUrl}},1)!=null)throw new Exception("unsafe presentation");
+     output.WriteLine("PASS single source and display limited to a validated batch entry");
+     if(SourceLink.PublicLink(demo[0].url)==null||ChooseSources(demo,new[]{4,7})==null||
+        ChooseSources(demo,new[]{4,9})!=null||ChooseSources(demo,new[]{4,4})!=null||ChooseSources(demo,new[]{4,1})!=null)
+       throw new Exception("source binding");
+     foreach(var unsafeLink in new[]{"http://one.example/abc","https://a.example/?token=x","file:///local","https://127.0.0.1/","https://user@a.example/"})
+       if(SourceLink.PublicLink(unsafeLink)!=null)throw new Exception("unsafe source");
+     output.WriteLine("PASS source pair binding, invalid source, repeated host, secret and local link rejection");
+     if(!frozen.Live())throw new Exception("invalid excerpt");
+     var memory=new AgentTask();memory.Begin("对照记录",true);
+     memory.Remember(frozen);
+     memory.Remember(new WindowExcerpt(front,quoteRequest.carryRoute,"另一项 88"));
+     var historyJson=json.Serialize(memory.Frame("observe",view));
+     if(!historyJson.Contains("合计 352")||!historyJson.Contains("另一项 88"))throw new Exception("history omitted");
+     var savedGoal=task;memory.Revise("核对新项目");task=savedGoal;
+     if(json.Serialize(memory.Frame("observe",view)).Contains("另一项 88"))throw new Exception("retired history");
+     output.WriteLine("PASS multiple excerpts and correction revocation");
+     shared[0].process++;
+     if(frozen.Live())throw new Exception("retired source still available");
+     shared[0].process--;
+     output.WriteLine("PASS excerpt preview, sensitive and non-text rejection, retired source");
+     if(pending==null||pending.proposal==null||!pending.validSwitch()||shared.Count!=1||reads!=0)
+       throw new Exception("scope proposal "+status.Text);
+     var offer=pending;
+     Confirm(false,offer);
+     if(pending!=offer||shared.Count!=1||reads!=0)throw new Exception("automatic scope expansion");
+     alternatives.Add(CopyWindow(secondApp));
+     if(offer.validSwitch())throw new Exception("ambiguous window accepted");
+     alternatives.RemoveAt(1);alternatives[0].process++;
+     if(offer.validSwitch())throw new Exception("replacement window accepted");
+     alternatives[0].process--;RecordInputChange();
+     if(offer.validSwitch())throw new Exception("edited proposal accepted");
+     app.namedWindows=originalFind;
+     reset();steps.Clear();target=front.handle;pid=front.process;shared.Clear();shared.Add(CopyWindow(front));
+     output.WriteLine("PASS window proposal stays local until approval, denies automatic, ambiguous, stale process and edit");
+     task="让报表按时间排列";BeginRoute(task);agentTask=new AgentTask();
+     app.inspect=(h,p,m)=>{var samplePage=ReviewPage(++reads==1?"过渡控件":"稳定控件");samplePage.unstable=reads==1;return Task.FromResult(samplePage);};
+     Next();LayoutPump(20);
+     Receive(json.Serialize(new{seq,action="desktopPlan"}),fromHost:true,receipt:modelRead.receipt);LayoutPump(25);
+     if(reads!=2||transcript.ToString().Contains("过渡控件")||!transcript.ToString().Contains("稳定控件"))throw new Exception("unstable read "+status.Text+" "+reads);
+     reset();steps.Clear();reads=0;target=front.handle;pid=front.process;shared.Clear();shared.Add(CopyWindow(front));
+     output.WriteLine("PASS unstable desktop read replaced once before decision");
+     var oldDelay=app.delay;
+     foreach(bool cancelRetry in new[]{false,true}){
+       task="让报表按时间排列";BeginRoute(task);agentTask=new AgentTask();
+       app.inspect=(h,p,m)=>{reads++;var transientPage=ReviewPage("变化中的报表");transientPage.unstable=true;return Task.FromResult(transientPage);};
+       app.delay=ms=>{if(cancelRetry)End("已取消");return Task.FromResult(0);};
+       Next();LayoutPump(20);
+       Receive(json.Serialize(new{seq,action="desktopPlan"}),fromHost:true,receipt:modelRead.receipt);LayoutPump(25);
+       if(busy||reads!=(cancelRetry?1:2)||transcript.ToString().Contains("变化中的报表"))throw new Exception("retry leaked "+reads);
+       reset();steps.Clear();reads=0;target=front.handle;pid=front.process;shared.Clear();shared.Add(CopyWindow(front));
+     }
+     app.delay=oldDelay;
+     output.WriteLine("PASS unstable provider retry bounded and cancellable");
+     foreach(string transientKind in new[]{"gone","busy","rejected","denied","cancelled","persistent"}){
+       task="整理当前列表";BeginRoute(task);agentTask=new AgentTask();
+       app.inspect=(h,p,m)=>{
+         if(++reads==1||transientKind=="persistent"){
+           if(transientKind=="denied")throw new UnauthorizedAccessException();
+           if(transientKind=="cancelled")throw new OperationCanceledException();
+           if(transientKind=="gone")throw new System.Windows.Automation.ElementNotAvailableException();
+           var failedRead=new TaskCompletionSource<View>();
+           failedRead.SetException(new System.Runtime.InteropServices.COMException("busy",unchecked((int)(transientKind=="rejected"?0x80010001:0x8001010A))));
+           return failedRead.Task;
+         }
+         return Task.FromResult(ReviewPage("已恢复控件"));
+       };
+       Next();LayoutPump(20);
+       Receive(json.Serialize(new{seq,action="desktopPlan"}),fromHost:true,receipt:modelRead.receipt);LayoutPump(25);
+       bool refuse=transientKind=="denied"||transientKind=="cancelled";
+       if(reads!=(refuse?1:2)||transcript.ToString().Contains("已恢复控件")!=( !refuse&&transientKind!="persistent"))
+         throw new Exception("transient "+transientKind+" reads="+reads+" "+status.Text);
+       reset();steps.Clear();reads=0;target=front.handle;pid=front.process;shared.Clear();shared.Add(CopyWindow(front));
+     }
+     output.WriteLine("PASS completed read recovery, busy, rejected, vanished, denied, cancelled, persistent");
+     answerOnly=false;var contextOwner=new AgentTask();contextOwner.Begin("整理当前列表",false);
+     var rowBefore=ReviewPage("甲","乙");var rowAfter=ReviewPage("乙","甲");
+     var anchorKey=AgentTask.Anchor(rowBefore.controls[0],rowBefore);
+     contextOwner.Record("select","verified",anchorKey);
+     contextOwner.Record("revision","bound");
+     if(anchorKey==null||!contextOwner.References(rowAfter).SequenceEqual(new[]{1,-1})||!contextOwner.Manual)
+       throw new Exception("receipt remap");
+     if(contextOwner.References(ReviewPage("甲","甲"))[0]!=-1)throw new Exception("ambiguous reference");
+     rowAfter.limited=true;
+     if(contextOwner.References(rowAfter)!=null)throw new Exception("partial reference");
+     rowAfter.limited=false;rowAfter.controls[1].kind="Edit";
+     if(contextOwner.References(rowAfter)[0]!=-1||AgentTask.Anchor(rowAfter.controls[1],rowAfter)!=null)
+       throw new Exception("edit reference");
+     rowAfter.controls[1].kind="Button";
+     shared.Clear();
+     if(contextOwner.References(rowAfter)!=null)throw new Exception("removed source");
+     shared.Add(CopyWindow(front));
+     for(int nAnchor=0;nAnchor<12;nAnchor++)contextOwner.Record("wait","bound");
+     if(contextOwner.References(rowAfter)!=null)throw new Exception("retired reference");
+     output.WriteLine("PASS receipt remap after reorder, ambiguity, edit, partial, scope, retirement");
+
+     shared.Add(CopyWindow(secondApp));
+     task="让这份报表按时间排列";BeginRoute(task);agentTask=new AgentTask();
+     app.inspect=(h,p,m)=>Task.FromResult(ReviewPage("报表 "+(++reads)));
+     Next();LayoutPump(20);
+     if(reads!=0||modelRead==null||!transcript.ToString().Contains("\"stage\":\"plan\"")||transcript.ToString().Contains(front.name))
+       throw new Exception("first intent leaked a window "+status.Text+" reads="+reads);
+     var ownerTask=agentTask;var oldReceipt=modelRead.receipt;
+     Receive(json.Serialize(new{seq,action="desktopPlan"}),fromHost:true,receipt:oldReceipt);LayoutPump(25);
+     if(!AgentRunning||reads!=1||modelRead==null||transcript.ToString().Contains("旧窗口的对话")||!transcript.ToString().Contains("\"turn\":2"))
+       throw new Exception("desktop observation "+status.Text);
+     Receive(json.Serialize(new{seq,action="wait"}),fromHost:true,receipt:oldReceipt);
+     if(reads!=1)throw new Exception("stale receipt");
+     Receive(json.Serialize(new{seq,action="wait"}),fromHost:true,receipt:modelRead.receipt);LayoutPump(25);
+     if(reads!=2||agentTask!=ownerTask||launches!=0||!transcript.ToString().Contains("\"appeared\":[0],\"removed\":1")||!transcript.ToString().Contains("\"turn\":3"))
+       throw new Exception("objective lost on wait "+status.Text+" "+transcript.ToString());
+     reloads=maxReloads;
+     var proposal=new Reply{seq=seq,action="switch",window=1};
+     var approvedDestination=requestedWindows.Bind(proposal);
+     if(!proposal.validSwitch())throw new Exception("switch scope lost");
+     front=CopyWindow(secondApp);
+     transcript.GetStringBuilder().Clear();
+     CompleteRouteSwitch(approvedDestination,front.handle);
+     Next();LayoutPump(20);
+     if(!transcript.ToString().Contains("\"appeared\":null")||reloads!=0||reads!=3||agentTask!=ownerTask||target!=secondApp.handle||!transcript.ToString().Contains("switch:bound")||
+        !transcript.ToString().Contains("让这份报表按时间排列")||!transcript.ToString().Contains("\"stage\":\"verify\""))
+       throw new Exception("cross-window task context "+status.Text);
+     output.WriteLine("PASS simulated shared window arrival retains objective and reobserves destination");
+     var previousTurn=modelRead.receipt;
+     var liveBefore=seq;
+     liveObservation.Tick(Environment.TickCount+900);LayoutPump(50);
+     if(paused||seq==liveBefore||agentTask!=ownerTask||reloads!=1||reads!=5||modelRead==null)
+       throw new Exception("same window refresh "+reads+" "+status.Text);
+     Receive(json.Serialize(new{seq,action="answer",message="旧答复"}),fromHost:true,receipt:previousTurn);
+     if(!busy||agentTask!=ownerTask)throw new Exception("stale refresh applied");
+     output.WriteLine("PASS bounded same-source refresh and wait budget restored after arrival");
+     input.Text="改成按金额排列";
+     var prior=modelRead.receipt;
+     if(!ReviseAgent(input.Text))throw new Exception("correction not recognized");
+     LayoutPump(25);
+     if(!busy||paused||agentTask!=ownerTask||!ownerTask.Manual||reads!=6||steps.Count!=1||!task.Contains("按金额")||
+        !transcript.ToString().Contains("\"revision\":1")||modelRead==null||prior==modelRead.receipt)
+       throw new Exception("lost correction "+status.Text);
+     Receive(json.Serialize(new{seq,action="answer",message="旧任务"}),fromHost:true,receipt:prior);
+     if(!busy||agentTask!=ownerTask)throw new Exception("late correction response");
+     output.WriteLine("PASS revised goal kept prior dispatch receipts and cancelled stale proposal");
+     Receive(json.Serialize(new{seq,action="clarify",missingField="target"}),fromHost:true,receipt:modelRead.receipt);
+     if(!paused||!busy||ownerTask.missing!="target"||Shown("controls"))throw new Exception("task clarification "+status.Text);
+     Confirm(true);
+     if(!paused||reads!=6)throw new Exception("approval bypassed clarification");
+     input.Text="第二份";Submit();LayoutPump(20);
+     if(!busy||paused||agentTask!=ownerTask||reads!=7||steps.Count!=1||!task.Contains("第二份")||ownerTask.missing!=null)
+       throw new Exception("task detail lost "+status.Text);
+     output.WriteLine("PASS mid-task clarification retained approved scope and receipts, no approval replay");
+     task="替代目标";Next();
+     if(busy||agentTask!=null||reads!=7)throw new Exception("unauthorized task change");
+     output.WriteLine("PASS changed objective invalidates task before another observation");
+     Stop(false);
+     if(agentTask!=null)throw new Exception("task retained after stop");
+     output.WriteLine("PASS desktop task: intent before inspection, scoped observation, stale rejection, wait and stop");
+     reset();steps.Clear();target=front.handle;pid=front.process;shared.Clear();shared.Add(CopyWindow(front));
+     task="用小画板和统计面板核对报表";BeginRoute(task);agentTask=new AgentTask();
+     app.inspect=(h,p,m)=>Task.FromResult(ReviewPage("缩小 "+(++reads)));
+     app.ready=t=>Task.FromResult(true);
+     app.find=q=>Task.FromResult(new[]{new AppEntry{name="小画板",identity="fake.id",item=new byte[]{2,1,0,0}}});
+     app.activate=entry=>{launches++;return true;};app.matches=(entry,id)=>Task.FromResult(id==71);
+     Next();LayoutPump(20);
+     Receive(json.Serialize(new{seq,action="appPlan",appLabel="小画板"}),fromHost:true,receipt:modelRead.receipt);
+     if(pending==null||launches!=0||reads!=0||!status.Text.Contains(task))throw new Exception("app preview "+status.Text);
+     Confirm(true);LayoutPump(20);front.name="小画板";
+     if(!paused||waitingLaunch==null||!waitingLaunch.ContinueTask||launches!=1||reads!=0)throw new Exception("app launch "+status.Text);
+     Confirm(false);if(reads!=0)throw new Exception("auto inspect");
+     Confirm(true);LayoutPump(25);
+     if(!AgentRunning||!agentTask.Manual||reads!=1||answerOnly||task!="用小画板和统计面板核对报表"||!transcript.ToString().Contains("launch:bound"))
+       throw new Exception("app goal lost "+status.Text);
+     output.WriteLine("PASS application proposal, identity check and original task resumed after manual approval");
+     if(!CanRequestApplication()||!transcript.ToString().Contains("\"canRequestApplication\":true"))
+       throw new Exception("handoff locked after an application "+status.Text);
+     var continuingOwner=agentTask;
+     app.namedWindows=label=>new System.Collections.Generic.List<Shared>();
+     app.find=q=>Task.FromResult(new[]{new AppEntry{name="统计面板",identity="stat.id",item=new byte[]{2,2,0,0}}});
+     steps.Add("已核对来源");Receipt("select","verified");
+     Receive(json.Serialize(new{seq,action="requestApplication",appLabel="统计面板"}),fromHost:true,receipt:modelRead.receipt);
+     LayoutPump(30);
+     if(pending==null||pending.action!="application"||launches!=1||!status.Text.Contains("统计面板"))
+       throw new Exception("second app approval "+status.Text);
+     Confirm(false);if(launches!=1)throw new Exception("automatic onward launch");
+     Confirm(true);LayoutPump(30);
+     if(launches!=2||waitingLaunch==null||!paused||reads!=1)throw new Exception("second app dispatch "+status.Text);
+     front=CopyWindow(secondApp);front.name="统计面板";app.matches=(entry,id)=>Task.FromResult(entry.identity=="stat.id"&&id==80);
+     Confirm(true);LayoutPump(30);
+     if(!AgentRunning||agentTask!=continuingOwner||reads!=2||steps.Count!=1||!agentTask.Manual||
+        !task.Contains("小画板")||!transcript.ToString().Contains("select:verified")||!CanRequestWindow())
+       throw new Exception("lost ongoing objective "+status.Text);
+     Receive(json.Serialize(new{seq,action="requestApplication",appLabel="统计面板"}),fromHost:true,receipt:modelRead.receipt);
+     LayoutPump(25);
+     if(launches!=2||agentTask==null||agentTask.missing!="application")throw new Exception("repeated activation "+status.Text);
+     app.namedWindows=originalFind;
+     output.WriteLine("PASS two approved application handoffs keep objective and receipts, duplicate blocked");
+     continuingOwner.Revise("新的面板");
+     if(!continuingOwner.NamesTarget("新的面板")||continuingOwner.NamesTarget("用户补充")||
+        continuingOwner.NamesTarget("哪个应用"))throw new Exception("generated target name");
+     continuingOwner.Revise("改用图形编辑器");
+     if(continuingOwner.NamesTarget("新的面板")||continuingOwner.NamesTarget("统计面板")||
+        !continuingOwner.NamesTarget("图形编辑器"))throw new Exception("stale target name");
+     output.WriteLine("PASS user-only target provenance across clarification and correction");
+     reset();steps.Clear();target=front.handle;pid=front.process;shared.Clear();shared.Add(CopyWindow(front));
+     task="定位公开课程然后打开第三节";BeginRoute(task);agentTask=new AgentTask();
+     app.inspect=(h,p,m)=>Task.FromResult(ReviewPage("第三节 "+(++reads)));
+     fake.address=(address,info,term,valid)=>{
+       if(!valid())return false;
+       launches++;address.source=CopyWindow(page);address.source.name=term+" - 搜索";return true;
+     };
+     Next();LayoutPump(20);
+     Receive(json.Serialize(new{seq,action="answer",lookupSpan="公开课程",lookupQuery="公开课程",continueTask=true}),fromHost:true,receipt:modelRead.receipt);
+     if(pending==null||!status.Text.Contains("逐次确认"))throw new Exception("missing task preview "+status.Text);
+     Confirm(true);LayoutPump(25);front.name="公开课程 - 搜索 - Microsoft Bing";
+     if(!paused||waitingLaunch==null||!waitingLaunch.ContinueTask||launches!=1||reads!=0||!status.Text.Contains("逐次确认"))
+       throw new Exception("missing task handoff "+status.Text);
+     Confirm(true);LayoutPump(25);
+     if(!AgentRunning||!agentTask.Manual||answerOnly||reads!=1||task!="定位公开课程然后打开第三节"||!transcript.ToString().Contains("search:bound"))
+       throw new Exception("task lost across discovery "+status.Text);
+     output.WriteLine("PASS optional discovery retains action goal across manual handoff");
+     reset();task="今天什么天气";BeginRoute(task);busy=true;paused=false;answerOnly=ReadingQuestion(task);
+     view=ReviewPage("无关窗口信息");
+     SendObservation(++seq,null).GetAwaiter().GetResult();
+     Receive(json.Serialize(new{seq,action="answer",clarifyLocation=true}),fromHost:true,receipt:modelRead.receipt);
+     send=Btn("send");detail=(System.Windows.Controls.Border)bar.FindName("detail");UpdateBarContent();
+     if(!Shown("detail")||!Shown("detailTrail")||waitingDetail==null||!waitingDetail.Live()||busy||pending!=null||input.Text!=""||launches!=0||reads!=0||!status.Text.Contains("城市"))
+       throw new Exception("missing location must keep editable question "+status.Text);
+     input.Clear();
+     answeringDetail=waitingDetail;waitingDetail=null;task="北京";BeginRoute(task);busy=true;paused=false;view=ReviewPage("无关页面");
+     SendObservation(++seq,null).GetAwaiter().GetResult();
+     Receive(json.Serialize(new{seq,action="answer",continuesGoal=true,lookupSpan="今天什么天气 北京",lookupQuery="北京 今日 天气"}),fromHost:true,receipt:modelRead.receipt);
+     if(pending==null||pending.search==null||pending.search.search.objective!="今天什么天气 北京"||launches!=0)
+       throw new Exception("lost follow-up "+status.Text);
+     output.WriteLine("PASS single-turn clarification, editable reply, retained goal, no browser or page read");
+     reset();answerOnly=false;task="定位公开课程然后打开第三节";agentTask=new AgentTask();BeginRoute(task);
+     answeringDetail=new QuestionTurn(task,"subject"){owner=agentTask};
+     task="代数";BeginRoute(task);busy=true;paused=false;answerOnly=false;view=ReviewPage("无关页面");
+     SendObservation(++seq,null).GetAwaiter().GetResult();
+     Receive(json.Serialize(new{seq,action="answer",continuesGoal=true,continueTask=true,lookupSpan="公开课程",lookupQuery="代数 公开课程",constraints=new{target="第三节",location="无关"}}),fromHost:true,receipt:modelRead.receipt);
+     if(pending==null||pending.search==null||pending.search.search.objective!="定位公开课程然后打开第三节 代数"||
+        agentTask.Details("第三节")["target"]!="第三节"||agentTask.Details("代数")["subject"]!="代数"||agentTask.Details("无关").Count!=0||launches!=0)
+       throw new Exception("continued task excerpt "+status.Text);
+     output.WriteLine("PASS separate task, supplied detail and public excerpt");
+     Func<IntPtr,IntPtr> layerNext=h=>new IntPtr(h.ToInt32()+1);
+     if(!DirectlyBehind(new IntPtr(1),new IntPtr(4),layerNext,h=>true)||
+        DirectlyBehind(new IntPtr(1),new IntPtr(4),layerNext,h=>h.ToInt32()!=3)||
+        DirectlyBehind(new IntPtr(1),new IntPtr(4),h=>IntPtr.Zero,h=>true)||
+        DirectlyBehind(new IntPtr(1),new IntPtr(4),h=>new IntPtr(2),h=>true))
+       throw new Exception("foreground stack");
+     output.WriteLine("PASS passive layers, blocking window, missing source and cyclic stack");
+     if(FirstSurface(new IntPtr(1),layerNext,h=>h.ToInt32()<3)!=new IntPtr(3)||
+        FirstSurface(new IntPtr(1),h=>h,h=>true)!=IntPtr.Zero||
+        FirstSurface(new IntPtr(1),layerNext,h=>false)!=new IntPtr(2))throw new Exception("unsafe surface fallback");
+     var display=new System.Windows.Rect(-1920,0,1920,1040);
+     if(FitLaunch(new System.Windows.Rect(-2040,250,1850,990),display)!=new System.Windows.Rect(-1920,50,1850,990)||
+        FitLaunch(new System.Windows.Rect(-2000,-90,2300,1600),display)!=display||
+        FitLaunch(display,display)!=display)throw new Exception("launch work area");
+     output.WriteLine("PASS first interactive surface and new window work area");
+     Func<IntPtr,bool> smallTool=h=>PeripheralTool(0x80088,24,32,12,13,false);
+     if(!DirectlyBehind(new IntPtr(1),new IntPtr(3),layerNext,smallTool)||
+        !DirectlyBehind(new IntPtr(1),new IntPtr(65),layerNext,h=>h.ToInt32()<64||smallTool(h))||
+        DirectlyBehind(new IntPtr(1),new IntPtr(4),layerNext,h=>h.ToInt32()==2&&smallTool(h))||
+        PeripheralTool(0x80088,24,32,13,13,false)||PeripheralTool(0x80088,24,32,12,13,true)||
+        PeripheralTool(0x80088,640,480,12,13,false)||PeripheralTool(0x80008,24,32,12,13,false)||
+        PeripheralTool(0x80088,0,32,12,13,false)||PeripheralTool(0xC0088,24,32,12,13,false))
+       throw new Exception("peripheral tool stack");
+     output.WriteLine("PASS 24x32 layered topmost tool and long hidden stack, application, owner, target and dialog blocked");
+     foreach(var pair in new[]{new[]{"上海今天什么天气","上海天气","上海 天气"},new[]{"明天上海到杭州的高铁有哪些","明天上海到杭州的高铁","上海 杭州 明天 高铁"},new[]{"帮我查看一下北京的天气","北京的天气"},new[]{"明天上海到杭州的高铁有哪些","明天上海到杭州的高铁"},
+         new[]{"故宫今天几点闭馆","故宫"},new[]{"查查今天的英超比分","今天的英超比分"}}){
+       reset();auto.IsChecked=false;task=pair[0];BeginRoute(task);busy=true;paused=false;answerOnly=ReadingQuestion(task);
+       view=ReviewPage("无关窗口信息");int ticket=++seq;
+       SendObservation(ticket,null).GetAwaiter().GetResult();
+       if(!transcript.ToString().Contains("\"lookupPreview\":true")||modelRead==null)throw new Exception("lookup capability "+status.Text);
+       transcript.GetStringBuilder().Clear();
+       var keyword=pair.Length==3?pair[2]:pair[1];
+       var wire=json.Serialize(new{seq=ticket,action="answer",lookupSpan=pair[0],lookupQuery=keyword});
+       Receive(wire,fromHost:true,receipt:new object());
+       if(pending!=null||modelRead==null)throw new Exception("receipt mismatch");
+       Receive(wire,fromHost:true,receipt:modelRead.receipt);
+       if(pending==null||pending.search==null||pending.search.search.query!=keyword||!status.Text.Contains(keyword)||
+          !pending.search.Displayed()||lookups!=0||launches!=0||sent())throw new Exception("model lookup "+pair[0]+" "+status.Text);
+       Confirm();Confirm(false,pending);
+       if(lookups!=0||launches!=0)throw new Exception("automatic model search");
+       fake.address=(address,info,term,valid)=>{
+         if(!valid()||term!=keyword||info.Arguments!=AddressSearch.Arguments(keyword)||info.FileName!=exe)throw new Exception("address scope");
+         launches++;stamp++;
+         if(pair[0]=="帮我查看一下北京的天气"){
+           address.submitted=true;address.priorWindows=new System.Collections.Generic.HashSet<IntPtr>{new IntPtr(712)};
+           return false;
+         }
+         address.source=CopyWindow(page);address.source.name=term+" - 搜索";return true;
+       };
+       fake.start=info=>{throw new Exception("unexpected provider fallback");};
+       Confirm(true);Confirm(true);LayoutPump(30);
+       if(launches!=1||!paused||waitingLaunch==null||reads!=0||!status.Text.Contains("浏览器默认搜索引擎")||
+          !waitingLaunch.tail.Contains(pair[0]))throw new Exception("model handoff "+status.Text);
+       Confirm(false);if(reads!=0||sent())throw new Exception("auto read");
+       front.name=keyword+" - 搜索 - Microsoft Bing"+(pair.Length==3?" - 个人 - Microsoft\u200B Edge":"");
+       if(waitingLaunch.priorWindows!=null){
+         var originalFront=fake.front;
+         var priorTab=CopyWindow(front);priorTab.handle=new IntPtr(712);
+         fake.front=()=>priorTab;Confirm(true);LayoutPump(20);
+         if(!paused||reads!=0||launches!=1||waitingLaunch==null)throw new Exception("late old tab read");
+         fake.front=originalFront;
+         fake.lateMatch=(old,path,term,expected)=>Task.FromResult(false);
+         Confirm(true);LayoutPump(20);
+         if(!paused||reads!=0||launches!=1||waitingLaunch==null)throw new Exception("late ambiguous window");
+         fake.lateMatch=(old,path,term,expected)=>Task.FromResult(SameWindow(expected,front)&&term==keyword&&path==exe);
+         output.WriteLine("PASS late result keeps goal after input stamp change, excludes old and ambiguous windows");
+       }
+       if(pair.Length==3){
+         var good=fake.front;
+         var otherWindow=CopyWindow(front);otherWindow.handle=new IntPtr(712);
+         fake.front=()=>otherWindow;
+         Confirm(true);LayoutPump(20);
+         if(reads!=0||!paused||waitingLaunch==null||!status.Text.Contains("请切回本次搜索页"))throw new Exception("wrong search window "+status.Text);
+         fake.front=()=>null;
+         Confirm(true);LayoutPump(20);
+         if(reads!=0||!paused||waitingLaunch==null||!waitingLaunch.returning||ReviewPointerActive()||!waitingLaunch.ReviewVisible())throw new Exception("missing foreground "+status.Text);
+         var wrongOwner=CopyWindow(front);wrongOwner.process++;
+         var wrongTitle=CopyWindow(front);wrongTitle.name="其他标签 - 搜索";
+         if(!waitingLaunch.CanReturn(front)||waitingLaunch.CanReturn(otherWindow)||waitingLaunch.CanReturn(wrongOwner)||
+            waitingLaunch.CanReturn(wrongTitle)||waitingLaunch.CanReturn(null))throw new Exception("unsafe return");
+         int returns=0;
+         fake.returnFocus=w=>{if(!SameWindow(w,front))throw new Exception("wrong target");returns++;return pair[0].StartsWith("上海");};
+         Confirm(false);if(returns!=0)throw new Exception("auto return");
+         Confirm(true);LayoutPump(25);
+         if(returns!=1||reads!=0||launches!=1||!paused||waitingLaunch==null||waitingLaunch.returning||
+            !ReviewPointerActive()||!waitingLaunch.ReviewVisible())throw new Exception("focus consumed approval "+status.Text);
+         output.WriteLine("PASS manual return cannot read or relaunch, separate review required");
+         Confirm(true);LayoutPump(20);
+         if(reads!=0||launches!=1||!paused||!status.Text.Contains("第 2 次")||!status.Text.Contains("原期限"))
+           throw new Exception("missing window retry "+status.Text);
+         fake.front=()=>{fake.front=good;return null;};
+       }
+       app.inspect=(h,p,m)=>{reads++;return Task.FromResult(ReviewPage("已确认的来源信息"));};
+       Confirm(true);LayoutPump(50);
+       if(reads!=1||launches!=1||!answerOnly||!sent()||!transcript.ToString().Contains("\"reviewedSource\":true")||
+          transcript.ToString().Contains("\"lookupPreview\":true")||transcript.ToString().Contains("旧窗口"))
+         throw new Exception("readback "+status.Text);
+       if(!transcript.ToString().Contains(pair[0])||!transcript.ToString().Contains("\"cause\":\"handoff\""))
+         throw new Exception("lost original objective in handoff");
+       transcript.GetStringBuilder().Clear();
+       Receive(json.Serialize(new{seq,action="wait"}));LayoutPump(30);
+       if(reads!=2||launches!=1||!answerOnly||!transcript.ToString().Contains(pair[0])||
+          !transcript.ToString().Contains("\"cause\":\"wait\""))throw new Exception("lost objective on wait "+status.Text);
+       if(pair[0]=="帮我查看一下北京的天气"||pair[0]=="上海今天什么天气"){
+         if(agentTask==null)agentTask=new AgentTask();
+         modelRead.links=demo;
+         Receive(json.Serialize(new{seq,action="sources",sourceIds=new[]{4,7},carryRoute=Guid.NewGuid().ToString()}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(25);
+         if(pending==null||pending.action!="sources"||!status.Text.Contains("one.example")||!status.Text.Contains("two.example"))
+           throw new Exception("missing source preview "+status.Text);
+         Confirm(false);if(pending==null||!agentTask.CanConsult(activeLookup))throw new Exception("auto read");
+         if(pair[0]=="上海今天什么天气"){
+           transcript.GetStringBuilder().Clear();
+           app.links=v=>Task.FromResult(demo);
+           Confirm(true);LayoutPump(30);app.links=VisibleLinks;
+           if(!transcript.ToString().Contains("approvedSources")||!transcript.ToString().Contains("one.example")||
+              !transcript.ToString().Contains("two.example")||!answerOnly||pending!=null||launches!=1||agentTask.CanConsult(activeLookup))
+             throw new Exception("batch approval lost "+status.Text);
+           output.WriteLine("PASS approved sources dispatched once with retained read-only goal");
+           continue;
+         }
+         Confirm(true);LayoutPump(25);
+         if(busy||!status.Text.Contains("已改变")||launches!=1)throw new Exception("retired source read "+status.Text);
+         output.WriteLine("PASS batch preview requires manual click and rejects disappeared links");
+         continue;
+       }
+       if(pair[0]=="查查今天的英超比分"){
+         var lastSeq=seq;
+         app.inspect=(h,p,m)=>{reads++;return Task.FromResult(ReviewPage("更新的比分"));};
+         transcript.GetStringBuilder().Clear();
+         liveObservation.Tick(Environment.TickCount+900);LayoutPump(60);
+         if(lastSeq==seq||paused||refreshReview!=null||launches!=1||!transcript.ToString().Contains("更新的比分"))
+           throw new Exception("search refresh replayed or stalled "+status.Text);
+         output.WriteLine("PASS updated confirmed search result reobserved without duplicate dispatch");
+       }
+       if(pair[0]=="故宫今天几点闭馆"){
+         Receive(json.Serialize(new{seq,action="reviewQuery",lookupQuery="故宫 闭馆 时间"}));LayoutPump(30);
+         if(pending==null||pending.search==null||!pending.search.search.refined||launches!=1||
+            pending.search.search.objective!=pair[0]||!pending.search.Displayed()||activeLookup!=null)
+           throw new Exception("refinement must require new approval "+status.Text);
+         var first=pending.search.search;
+         string nextCommand;
+         Func<string,WebSearch> attempt=word=>WebSearch.Lookup(first.originalTerm,first.objective,out nextCommand,false,word);
+         var second=attempt("故宫 官方开放公告");var third=attempt("故宫 本日 参观须知");
+         if(!first.CanRefine||!second.After(first,"primary")||second.After(first,"primary")||
+            attempt(keyword).After(second,"time")||attempt("故宫 闭馆时间").After(second,"time")||
+            attempt("故宫 开馆安排").After(second,"primary")||attempt("故宫 预约").After(second,"other")||
+            !third.After(second,"time")||third.CanRefine||attempt("故宫 展览").After(third,"scope")||
+            first.methods.Length!=1||third.methods.Length!=3||launches!=1)
+           throw new Exception("alternative strategy history");
+         output.WriteLine("PASS distinct retry methods, original and prior query rejection, bounded manual previews");
+         continue;
+       }
+       Receive(json.Serialize(new{seq,action="answer",message="已根据结果回答"}));
+       if(busy||launches!=1||!status.Text.Contains("已根据结果回答"))throw new Exception("goal lost "+status.Text);
+     }
+     foreach(string scenario in new[]{"public","rewriteChanged","displayTool","effectBound","effectEmpty","effectWrong","effectDenied","effectStop","clockContext","publicDiscovery","areaSeed","areaReuse","settle","settleStop","literalTopic","nextBatch","snapshot","snapshotStop","partialReply","unverifiedReply","movement","intervention","focus","input","privacy","other","privateQuery","newWords","evidence","userDecision","contextRetry","rewrite","offTopic","privateRewrite","untrustedRewrite","embeddedClock","clockPhrase","clockNumber"}){
+       reset();agentTask=new AgentTask();steps.Clear();route=new string[0];leg=0;
+       fake.settleSearch=scenario=="settle"||scenario=="settleStop";
+       task=scenario=="literalTopic"?"今天天气":scenario=="privateQuery"?"查询住址信息":"查询展馆开放时间";
+       BeginRoute(task);busy=true;paused=false;answerOnly=true;
+       string keyword=scenario=="literalTopic"?task:scenario=="privateQuery"?"住址信息":scenario=="newWords"?"外部附加词":"开放时间 展馆";
+       if(scenario=="areaSeed")task+=" 苏州";
+       string suggested=keyword;
+       if(scenario=="clockContext")suggested+=" "+DateTime.Today.ToString("yyyy-MM-dd");
+       if(scenario=="areaSeed"||scenario=="areaReuse")keyword+=" 苏州";
+       if(scenario=="areaSeed")suggested=keyword;
+       fake.address=(address,info,term,valid)=>{
+         if(!valid()||term!=keyword)throw new Exception("public issuance");
+         launches++;stamp++;front.name=term+" - 搜索";address.source=CopyWindow(front);
+         if(scenario=="other")front.name="无关页面";
+         return true;
+       };
+       app.inspect=(h,p,m)=>{
+         reads++;
+         var result=ReviewPage("收藏栏隐私",scenario=="privacy"?"验证码":"公开展览信息");
+         result.controls[1].kind="Text";result.controls[1].documentText=true;
+         if(fake.settleSearch){
+           result.controls[1].kind="Hyperlink";
+           if(reads==1)result.controls[1].name="临时占位";
+         }
+         if(reads==1&&scenario=="focus")front.handle=new IntPtr(887);
+         if(reads==1&&scenario=="input")stamp++;
+         return Task.FromResult(result);
+       };
+       app.links=v=>Task.FromResult(demo);
+       var savedDelay=fake.delay;
+       if(scenario=="movement"||scenario=="intervention"){
+         fake.delay=ms=>{stamp++;return Task.FromResult(0);};
+         fake.capturePublicMotion=()=>s=>s==stamp&&scenario=="movement";
+       }
+       if(!OfferLookup(task,suggested,false,(scenario=="evidence"||scenario=="contextRetry"||scenario=="publicDiscovery"||scenario=="literalTopic"||scenario=="areaReuse")?"location":null,scenario=="areaSeed"?"苏州":null))throw new Exception("public proposal "+scenario);
+       LayoutPump(100);
+       if(fake.settleSearch){
+         if(sent()||reads!=1)throw new Exception("premature read "+scenario+" "+status.Text);
+         if(scenario=="settleStop")Stop(false);
+         LayoutPump(1100);
+         if(launches!=1||scenario=="settleStop"&&(sent()||reads!=1)||
+            scenario=="settle"&&(reads!=3||!sent()||transcript.ToString().Contains("临时占位")||!transcript.ToString().Contains("公开展览信息")))
+           throw new Exception("unstable result "+scenario+" "+status.Text);
+         output.WriteLine("PASS result stabilization before model "+scenario);
+         fake.settleSearch=false;continue;
+       }
+       fake.delay=savedDelay;fake.capturePublicMotion=null;
+       if(scenario=="intervention"){
+         if(pending==null||pending.search==null||launches!=0)throw new Exception("unverified input launched");
+         continue;
+       }
+       if(scenario=="newWords"||scenario=="privateQuery"){
+         if(pending==null||pending.search==null||launches!=0)throw new Exception("query leak "+scenario);
+         if(scenario=="newWords"){
+           if(!pending.search.includePublicRead||!status.Text.Contains("公开正文"))throw new Exception("missing scope");
+           Confirm(true);LayoutPump(100);
+           if(!sent()||launches!=1||!answerOnly||!transcript.ToString().Contains("公开展览信息"))throw new Exception("combined review "+status.Text);
+         }else if(pending.search.includePublicRead)throw new Exception("private scope");
+         continue;
+       }
+       if(scenario=="other"){
+         if(reads!=0||!paused||waitingLaunch==null)throw new Exception("foreign read "+status.Text);
+         continue;
+       }
+       if(scenario=="focus"||scenario=="privacy"){
+         if(refreshReview==null||!paused||sent()||launches!=1)throw new Exception("no resume "+scenario+" "+status.Text);
+         if(scenario=="privacy")continue;
+         if(scenario=="focus"){
+           Confirm(true);LayoutPump(25);
+           if(!paused||reads!=1||sent())throw new Exception("read other window");
+           if(!status.Text.Contains("已收到确认"))throw new Exception("no click feedback "+status.Text);
+           front.handle=page.handle;
+           refreshReview.CheckReturn(unchecked(Environment.TickCount+250));
+         }else Confirm(true);
+         LayoutPump(60);
+       }
+       if(launches!=1||!sent()||!answerOnly||!transcript.ToString().Contains("公开展览信息")||
+          transcript.ToString().Contains("收藏栏隐私"))throw new Exception("public document "+scenario+" "+status.Text);
+       if(scenario=="areaReuse"){
+         if(activeLookup==null||!activeLookup.objective.Contains("苏州")||activeLookup.evidenceField!=null||
+            recentArea==null||recentArea.Live(unchecked(Environment.TickCount+900001))||RecentArea.Eligible("私人地址123"))throw new Exception("invalid area context");
+         recentArea=null;
+         output.WriteLine("PASS user reply area, bounded reuse, expiry and private context exclusion");
+       }
+       if(scenario=="literalTopic"){
+         if(activeLookup==null||activeLookup.objective!="今天天气"||activeLookup.evidenceField!="location"||
+            !transcript.ToString().Contains("\"lookupBinding\":\"objective\""))throw new Exception("literal scope lost");
+         output.WriteLine("PASS literal topic once with observation requirement and scoped read");
+       }
+       if(scenario=="snapshot"||scenario=="snapshotStop"){
+         var reply=json.Serialize(new{seq,action="answer",copyable=true,verifiedSnapshot=true,message="回放核验答复"});
+         var receipt=modelRead.receipt;
+         front.handle=new IntPtr(887);
+         if(liveObservation!=null)liveObservation.Tick(Environment.TickCount+5000);
+         if(scenario=="snapshotStop")Stop(false);
+         Receive(reply,fromHost:true,receipt:receipt);
+         LayoutPump(30);
+         if(status.Text.Contains("回放核验答复")!=(scenario=="snapshot")||reads!=1||launches!=1||busy)
+           throw new Exception("public snapshot "+scenario+" "+status.Text);
+         output.WriteLine("PASS display-only public reply "+scenario);
+         continue;
+       }
+       if(scenario=="rewriteChanged"){
+         LayoutPump(300);
+         transcript.GetStringBuilder().Clear();
+         app.inspect=(h,p,m)=>{
+           var updated=ReviewPage("窗口标题","刚更新的资料");
+           updated.controls[1].kind="Text";updated.controls[1].documentText=true;
+           return Task.FromResult(updated);
+         };
+         Receive(json.Serialize(new{seq,action="reviewQuery",lookupQuery="不得重发",lookupMethod="time",isolatedRewrite=true}),fromHost:true,receipt:modelRead.receipt);
+         for(int tick=0;tick<40&&busy&&!transcript.ToString().Contains("reviewQuery:unconfirmed");tick++)LayoutPump(50);
+         if(launches!=1||!transcript.ToString().Contains("reviewQuery:unconfirmed")||
+            !transcript.ToString().Contains("刚更新的资料")||transcript.ToString().Contains("不得重发"))
+           throw new Exception("invalidated query feedback "+status.Text);
+         output.WriteLine("PASS interrupted proposal returns fresh controls and non-dispatch receipt only");
+         continue;
+       }
+       if(scenario=="partialReply"||scenario=="unverifiedReply"){
+         bool trusted=scenario=="partialReply";int priorReads=reads;LayoutPump(300);
+         Receive(json.Serialize(new{seq,action="answer",verifiedPartial=trusted,missingField="location",message="已核对的候选说明"}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(60);
+         if(reads!=priorReads||waitingDetail==null||waitingDetail.goal!="查询展馆开放时间"||waitingDetail.field!="location"||
+           status.Text.Contains("已核对的候选说明")!=trusted||status.Text.Contains("大致区域")!=trusted||busy||launches!=1)
+           throw new Exception("partial response "+scenario+" "+status.Text);
+         ExpireDetail();
+         if(waitingDetail!=null||clarifyAt!=-1||trusted&&status.Text!="已核对的候选说明"||
+           !trusted&&!status.Text.Contains("补充时间已过"))throw new Exception("expired detail "+scenario);
+         output.WriteLine("PASS optional followup with original goal and expiry "+scenario);
+         continue;
+       }
+       if(scenario=="userDecision"){
+         int beforeDetail=reads;
+         LayoutPump(300);
+         Receive(json.Serialize(new{seq,action="answer",missingField="constraint"}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(30);
+         if(reads!=beforeDetail)throw new Exception("plain question rescanned document");
+         if(waitingDetail==null||waitingDetail.field!="constraint"||waitingDetail.goal!="查询展馆开放时间"||launches!=1)
+           throw new Exception("lost model-selected detail");
+         output.WriteLine("PASS model-selected constraint carries original task");
+         continue;
+       }
+       if(scenario=="publicDiscovery"){
+         foreach(var path in new[]{"123456789.html","archive/20270101.shtml","news/1234567.htm"})
+           if(!new SourceLink{url="https://press.example/"+path}.Automatic())throw new Exception("static document "+path);
+         foreach(var path in new[]{"orders/12345678.html","user/12345678.html","12345678901.html","123456789","archive/1234567/key","x.html?session=y","download/1234567.htm","private/12345678.html","1234567890.html"})
+           if(new SourceLink{url="https://press.example/"+path}.Automatic())throw new Exception("unsafe document");
+         string calendarCommand;
+         var relative=WebSearch.Lookup("昨天展馆","昨天展馆",out calendarCommand,false,"昨天 展馆");
+         if(relative.RepeatedEvidence(new[]{"first"}))throw new Exception("first page");
+         var repeat=WebSearch.Lookup("昨天展馆","昨天展馆",out calendarCommand,false,"展馆 安排");
+         if(!repeat.After(relative,"primary")||!repeat.RepeatedEvidence(new[]{"first"})||repeat.RepeatedEvidence(new[]{"second"}))throw new Exception("repeated page");
+         var anchor=new DateTime(2027,1,1);
+         var datedPlan=WithCalendar(relative,"昨天",-1,anchor,out calendarCommand);
+         if(datedPlan==null||datedPlan.query!="2026-12-31 展馆"||datedPlan.objective!="昨天展馆"||
+            WithCalendar(relative,"昨天",-1,new DateTime(2024,3,1),out calendarCommand).calendarDate!="2024-02-29"||
+            WithCalendar(relative,"今天",0,anchor,out calendarCommand)!=null||
+            WithCalendar(relative,"昨天",9000,anchor,out calendarCommand)!=null)throw new Exception("calendar context");
+         string contextualCommand;
+         var enriched=WithEnvironment(activeLookup,new EnvironmentFact("location","Paris","device"),out contextualCommand);
+         if(enriched==null||!enriched.query.Contains("Paris")||enriched.environment.source!="device"||
+            WithEnvironment(activeLookup,new EnvironmentFact("location",null,"denied"),out contextualCommand)!=null||
+            WithEnvironment(activeLookup,new EnvironmentFact("location","evil.example","device"),out contextualCommand)!=null)
+            throw new Exception("environment validation");
+         keyword="exhibition hours";
+         transcript.GetStringBuilder().Clear();
+         Receive(json.Serialize(new{seq,action="reviewQuery",lookupQuery=keyword,lookupMethod="alternative",lookupGap="missing",isolatedRewrite=true,equivalentTopic=true}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(150);
+         if(launches!=2||!sent()||pending!=null||publicRead==null||publicRead.evidenceField!="location"||!publicRead.isolatedRewrite)
+           throw new Exception("equivalent topic review "+status.Text);
+         output.WriteLine("PASS city provenance and independently checked alternative public topic");
+         continue;
+       }
+       if(scenario=="contextRetry"){
+         keyword="展馆 开放时间 当地";
+         transcript.GetStringBuilder().Clear();
+         Receive(json.Serialize(new{seq,action="reviewQuery",lookupQuery=keyword,lookupMethod="scope",lookupGap="conflict",isolatedRewrite=true}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(120);
+         if(launches!=2||!sent()||pending!=null||publicRead==null||publicRead.evidenceField!="location"||!publicRead.isolatedRewrite||!publicRead.gaps.SequenceEqual(new[]{"conflict"}))
+           throw new Exception("scope lost on context recovery "+status.Text);
+         output.WriteLine("PASS independent retry retains missing field, no approval or scope expansion");
+         continue;
+       }
+       if(scenario=="evidence"){
+         if(!transcript.ToString().Contains("\"evidenceField\":\"location\""))throw new Exception("missing evidence context");
+         Receive(json.Serialize(new{seq,action="answer",missingField="location",message="未确定"}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(60);
+         if(waitingDetail==null||waitingDetail.field!="location"||waitingDetail.goal!="查询展馆开放时间"||launches!=1)
+           throw new Exception("lost evidence followup "+status.Text);
+         continue;
+       }
+       if(scenario=="rewrite"||scenario=="offTopic"||scenario=="privateRewrite"||scenario=="untrustedRewrite"||scenario=="embeddedClock"||scenario=="clockPhrase"||scenario=="clockNumber"){
+         keyword=scenario=="offTopic"?"其他主题 资料":scenario=="privateRewrite"?"展馆 住址":("展馆 "+DateTime.Today.ToString("yyyy年M月d日")+" 公告");
+         if(scenario=="untrustedRewrite")keyword="展馆 "+DateTime.Today.ToString("yyyy年M月d日");
+         if(scenario=="clockPhrase"||scenario=="clockNumber")keyword="展馆 "+DateTime.Today.ToString("yyyy年M月d日")+(scenario=="clockPhrase"?"开放安排":"编号932");
+         if(scenario=="embeddedClock")keyword="展馆 代号"+DateTime.Today.ToString("yyyy年M月d日");
+         transcript.GetStringBuilder().Clear();
+         Receive(json.Serialize(new{seq,action="reviewQuery",lookupQuery=keyword,lookupMethod="time",isolatedRewrite=scenario!="untrustedRewrite"}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(120);
+         if(scenario=="rewrite"||scenario=="clockPhrase"){
+           if(launches!=2||!sent()||!answerOnly||pending!=null||publicRead==null||!publicRead.isolatedRewrite)
+             throw new Exception("no public rewrite "+status.Text);
+         }else if(launches!=1||sent()||pending==null||pending.search==null)throw new Exception("rewrite leaked "+scenario);
+         continue;
+       }
+       if(scenario=="nextBatch"){
+         Receive(json.Serialize(new{seq,action="sources",sourceIds=new[]{4,7},carryRoute=Guid.NewGuid().ToString()}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(80);
+         if(!transcript.ToString().Contains("approvedSources")||agentTask.CanConsult(activeLookup))
+           throw new Exception("initial source batch not consumed");
+         var nextLinks=demo.Concat(new[]{new SourceLink{id=11,url="https://three.example/other"}}).ToArray();
+         app.links=v=>Task.FromResult(nextLinks);
+         keyword="展馆 开放时间 公告";transcript.GetStringBuilder().Clear();
+         Receive(json.Serialize(new{seq,action="reviewQuery",lookupQuery=keyword,lookupMethod="primary",lookupGap="conflict",isolatedRewrite=true}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(120);
+         if(launches!=2||modelRead==null||modelRead.links==null||!modelRead.links.Select(x=>x.id).SequenceEqual(new[]{9,11}))
+           throw new Exception("new links missing or old links replayed "+status.Text);
+         transcript.GetStringBuilder().Clear();
+         Receive(json.Serialize(new{seq,action="sources",sourceIds=new[]{9,11},carryRoute=Guid.NewGuid().ToString()}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(80);
+         if(!transcript.ToString().Contains("three.example/other")||transcript.ToString().Contains("one.example/abc")||launches!=2)
+           throw new Exception("second source batch "+status.Text);
+         output.WriteLine("PASS second query uses only unread sources after conflict, no URL replay");
+         continue;
+       }
+       if(scenario=="displayTool"||scenario.StartsWith("effect")){
+         fake.settleSearch=true;
+         Receive(json.Serialize(new{seq,action="openLink",sourceIds=new[]{7},carryRoute=Guid.NewGuid().ToString()}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(80);
+         if(modelRead==null||!modelRead.openOnly||modelRead.confirmedLinks.Length!=1||modelRead.confirmedLinks[0].id!=7||launches!=1)
+           throw new Exception("unbound display "+status.Text);
+         object proof=modelRead.receipt;
+         if(scenario.StartsWith("effect")){
+           transcript.GetStringBuilder().Clear();
+           int snapshots=0;
+           if(scenario=="effectDenied"){
+             Receive(json.Serialize(new{seq,action="linkUnavailable"}),fromHost:true,receipt:proof);
+           }else{
+             front.name="独立文档";
+             app.inspect=(h,p,m)=>{
+               snapshots++;
+               if(scenario=="effectEmpty")return Task.FromResult(ReviewPage());
+               var content=ReviewPage("部门开放安排","北区周三开放");
+               foreach(var item in content.controls){item.kind="Text";item.documentText=true;}
+               if(scenario=="effectWrong")content.controls[1].name="非公开内容";
+               if(scenario=="effectStop")Stop(false);
+               return Task.FromResult(content);
+             };
+             var observing=ObserveLinkEffect(modelRead,"部门开放安排 北区周三开放");
+           }
+           for(int tick=0;tick<65&&busy&&!transcript.ToString().Contains("openLink:");tick++)LayoutPump(50);
+           fake.settleSearch=false;
+           string report=transcript.ToString();
+           if(scenario=="effectEmpty"){
+             if(modelRead==null||!modelRead.evidenceOnly||!report.Contains("publicExcerpt")||!report.Contains("openLink:unconfirmed")||
+               report.Contains("独立文档")||!report.Contains("\"controls\":[]")||report.Contains("windows"))throw new Exception("unbound window leaked");
+             Receive(json.Serialize(new{seq,action="openLink",sourceIds=new[]{7}}),fromHost:true,receipt:modelRead.receipt);
+             LayoutPump(50);
+             if(busy||launches!=1)throw new Exception("evidence-only dispatch");
+             output.WriteLine("PASS unbound document uses public text only, no window data and no actions");continue;
+           }
+           bool resumed=scenario=="effectBound"||scenario=="effectDenied";
+           if(resumed!=report.Contains("openLink:")||report.Contains("非公开内容")||
+              scenario=="effectBound"&&(!report.Contains("openLink:bound")||!report.Contains("北区周三开放")||snapshots!=1||
+                !modelRead.boundOriginal||!modelRead.evidenceOnly||modelRead.links!=null||!KeepFrozenAnswer()||
+                !report.Contains("\"controls\":[]")||report.Contains("独立文档")||!report.Contains("publicExcerpt"))||
+              scenario=="effectDenied"&&!report.Contains("openLink:unconfirmed")||launches!=1||
+              scenario=="effectDenied"&&modelRead.links.Any(x=>x.id==7))throw new Exception("effect "+scenario+" "+status.Text+" "+snapshots);
+           output.WriteLine("PASS observed tool result "+scenario);
+           continue;
+         }
+         Receive(json.Serialize(new{seq,action="presentLink",publicText="公开链接目标"}),fromHost:true,receipt:new object());
+         LayoutPump(40);
+         if(!busy||launches!=1)throw new Exception("wrong receipt");
+         stamp++;
+         Receive(json.Serialize(new{seq,action="presentLink",publicText="公开链接目标"}),fromHost:true,receipt:proof);
+         LayoutPump(50);
+         fake.settleSearch=false;
+         if(busy||launches!=1)throw new Exception("display on takeover "+status.Text);
+         output.WriteLine("PASS independent display tool binds single selected id, rejects stale receipt and takeover");
+         continue;
+       }
+       if(scenario=="public"||scenario=="input"){
+         int priorReads=reads;LayoutPump(300);
+         if(scenario=="input"){stamp++;app.links=v=>{stamp++;return Task.FromResult(demo);};}
+         Receive(json.Serialize(new{seq,action="sources",sourceIds=new[]{4,7},carryRoute=Guid.NewGuid().ToString()}),fromHost:true,receipt:modelRead.receipt);
+         LayoutPump(80);
+         if(!transcript.ToString().Contains("approvedSources")||launches!=1||reads!=priorReads)throw new Exception("source batch "+status.Text);
+         if(!KeepFrozenAnswer()||!modelRead.displayOnly)throw new Exception("frozen source scope");
+         bool deliver=scenario=="public";
+         string response=deliver?json.Serialize(new{seq,action="answer",verifiedSnapshot=true,copyable=true,message="已核实的公开答复",sourceOrdinal=1}):
+           json.Serialize(new{seq,action="reviewQuery",lookupQuery=keyword,lookupMethod="time",isolatedRewrite=true});
+         Receive(response,fromHost:true,receipt:modelRead.receipt);LayoutPump(50);
+         if(busy||launches!=1||status.Text.Contains("已核实的公开答复")!=deliver)throw new Exception("frozen response "+status.Text);
+         output.WriteLine("PASS frozen sources on takeover "+scenario);
+       }
+     }
+     // Simulate the real split: worker accepts one launch, a window may
+     // arrive later. Only a matching public source can be read automatically.
+     foreach(var arrival in new[]{"late","old","wrong","stop","pause","moved","expiry","switch","edit","takeover"}){
+       reset();agentTask=new AgentTask();steps.Clear();route=new string[0];leg=0;
+       task="查询展馆开放时间";BeginRoute(task);busy=true;paused=false;answerOnly=true;
+       fake.worker=true;int verifies=0;launchTakeover=false;
+       fake.address=(address,info,term,valid)=>{
+         if(!valid())throw new Exception("invalid dispatch");
+         launches++;address.submitted=address.dispatched=true;
+         address.priorWindows=new System.Collections.Generic.HashSet<IntPtr>{new IntPtr(712)};
+         front.name="尚在加载";
+         if(arrival=="takeover")launchTakeover=true;
+         return true;
+       };
+       fake.lateMatch=(oldHandles,path,term,expected)=>{
+         verifies++;
+         if(arrival=="moved"&&verifies==1)front.name="临时离开";
+         return Task.FromResult(arrival!="wrong");
+       };
+       app.inspect=(h,p,m)=>{
+         reads++;var result=ReviewPage("公开信息");result.controls[0].documentText=true;
+         return Task.FromResult(result);
+       };
+       if(!OfferLookup(task,"展馆 开放时间",false))throw new Exception("arrival proposal");
+       LayoutPump(160);
+       if(!paused||waitingLaunch==null||!waitingLaunch.observing||reads!=0||launches!=1)throw new Exception("no observer "+arrival+" "+status.Text);
+       if(arrival=="stop")Stop(false);
+       if(arrival=="pause")Pause();
+       if(arrival=="expiry")waitingLaunch.until=DateTime.UtcNow.AddSeconds(-1);
+       if(arrival=="edit"){RecordInputChange();RecordInputChange();}
+       if(arrival=="old"||arrival=="switch")front.handle=new IntPtr(712);
+       front.name="展馆 开放时间 - 搜索";
+       if(arrival=="switch"||arrival=="moved"){LayoutPump(360);if(reads!=0)throw new Exception("premature read");front.handle=page.handle;front.name="展馆 开放时间 - 搜索";}
+       LayoutPump(560);
+       bool resumed=arrival=="late"||arrival=="switch"||arrival=="moved";
+       if(launches!=1||reads!=(resumed?1:0)||sent()!=resumed)throw new Exception("unsafe arrival "+arrival+" "+reads+" "+status.Text);
+       if(arrival=="pause"&&(!paused||!Shown("controls")))throw new Exception("lost manual resume");
+       fake.worker=false;launchTakeover=false;
+     }
+     output.WriteLine("PASS pending launch recovery, focus return, ambiguity, pause, stop, takeover, expiry and edits without replay");
+     var savedMatcher=app.matches;
+     foreach(var caseName in new[]{"ready","lost","stopped"}){
+       reset();busy=true;paused=false;task="查看文档";BeginRoute(task);
+       var arrivalEntry=new AppEntry{name="文字处理器",identity="fixture.editor",item=new byte[]{1,0,0,0}};
+       app.worker=true;front.process=1024;front.name="文件";
+       app.matches=(entry,ownerId)=>Task.FromResult(entry==arrivalEntry&&ownerId==1030);
+       ApplicationSent(arrivalEntry,task,null,true);
+       var observedLaunch=waitingLaunch;
+       LayoutPump(355);
+       if(observedLaunch==null||!observedLaunch.observing||observedLaunch.candidate!=null||reads!=0)
+         throw new Exception("unrelated application accepted "+caseName);
+       front.process=1030;
+       if(caseName=="stopped")Stop(false);
+       LayoutPump(520);
+       if(caseName!="stopped"&&(!SameWindow(observedLaunch.candidate,front)||observedLaunch.observing||!paused||
+          !observedLaunch.ReviewVisible()))throw new Exception("application identity not retained "+caseName+" "+status.Text);
+       if(caseName=="lost"){front.process=1024;Confirm(true);LayoutPump(60);}
+       if(reads!=0||launches!=0||sent())throw new Exception("passive application observation leaked "+caseName);
+       app.worker=false;app.matches=savedMatcher;
+     }
+     output.WriteLine("PASS shared application observer: same title wrong process, late arrival, lost identity, stop, no implicit reads");
+     if(new SourceLink{url="https://one.example/account/secret"}.Automatic()||
+        new SourceLink{url="https://one.example/session/key"}.Automatic())throw new Exception("private source");
+     output.WriteLine("PASS public document and source batch across unrelated input, focus recovery, sensitive page, unrelated window, private and expanded queries");
+     app.links=VisibleLinks;
+     fake.start=savedStart;
+     fake.address=null;
+     string revisedCommand;
+     var lookupGoal=WebSearch.Lookup("故宫","故宫今天几点闭馆",out revisedCommand);
+     var revisedLookup=lookupGoal.Change("国家博物馆",out revisedCommand);
+     if(revisedLookup==null||revisedLookup.objective!="国家博物馆今天几点闭馆"||
+        revisedLookup.question.Contains("故宫")||revisedLookup.url!=null||!revisedLookup.useAddress||
+        WebSearch.Lookup("故宫","故宫和故宫",out revisedCommand).Change("颐和园",out revisedCommand)!=null)
+       throw new Exception("ambiguous or stale lookup goal");
+     output.WriteLine("PASS original question retained across search and wait, revised goal, ambiguous edit refusal");
+     foreach(var badTerm in new[]{"窗口中的私密信息","https://example.org","天气然后提交"," 北京的天气",""}){
+       reset();task="帮我查看一下北京的天气";BeginRoute(task);
+       if(OfferLookup(badTerm)||lookups!=0||launches!=0)throw new Exception("untrusted lookup");
+     }
+     foreach(var local in new[]{"不要帮我查看一下北京的天气","查看当前页面里的天气","查看截图中的北京天气","查天气然后提交","我的密码天气"}){
+       reset();task=local;BeginRoute(task);
+       if(OfferLookup("天气"))throw new Exception("local only "+local);
+     }
+     output.WriteLine("PASS external lookup previews, original span, exact URL, one manual handoff, denied local and injected terms");
      reset();submit(shortBaidu);
      if(pending==null||pending.search==null||pending.search.search.url!=shortUrl||launches!=0||lookups!=0||sent())
        throw new Exception("missing short search review "+status.Text);
@@ -2860,7 +3721,14 @@ partial class Dive {
        throw new Exception("short search dispatch "+status.Text);
      var normalStart=fake.start;
      try{
-       fake.start=info=>{launches++;throw new BrowserExitException(27);};
+       fake.start=info=>{stamp++;target=new IntPtr(321);pid=71;launches++;return true;};
+       foreach(var cmd in new[]{simple,"打开浏览器",combined}){
+         reset();submit(cmd);if(pending!=null)Confirm(true);LayoutPump(30);
+         if(launches!=1||busy||reads!=0||sent()||waitingLaunch!=null||status.Text.Contains("可能")||
+            !status.Text.Contains(cmd==combined?"未继续":cmd==simple?"百度":"空白页"))
+           throw new Exception("post-launch switch "+cmd+" "+status.Text);
+       }
+       fake.start=info=>{launches++;throw new LaunchExitException(27);};
        reset();submit(combined);Confirm(true);Confirm(true);
        if(launches!=1||reads!=0||busy||waitingLaunch!=null||pending!=null||!NeedsResultCheck()||
           !status.Text.Contains("代码 27")||sent())throw new Exception("failed search advanced "+status.Text);
@@ -2966,6 +3834,22 @@ partial class Dive {
      reset();submit("用浏览器搜索密码");if(busy||sent()||launches!=0)throw new Exception("sensitive search escaped");
      reset();submit(simple);submit(combined);
      if(last.Contains("WPF")||sent()||launches!=0)throw new Exception("unapproved query copied into history");
+     reset();submit(simple);
+     fake.capturePointer=()=>observed=>observed==stamp;
+     var jitterLookup=new TaskCompletionSource<string>();
+     fake.resolve=()=>jitterLookup.Task;
+     Confirm(true);stamp++;jitterLookup.SetResult(exe);LayoutPump(35);
+     if(launches!=1||busy||bad||sent())throw new Exception("pointer jitter blocked search "+status.Text);
+     fake.capturePointer=()=>observed=>false;
+     reset();submit(simple);
+     var delayedSearch=new TaskCompletionSource<string>();
+     fake.resolve=()=>delayedSearch.Task;
+     var retryDeadline=pending.search.until;
+     Confirm(true);stamp++;delayedSearch.SetResult(exe);LayoutPump(35);
+     if(launches!=0||sent()||pending==null||pending.search==null||pending.search.until!=retryDeadline||
+        !pending.search.Displayed())throw new Exception("lost search during lookup "+status.Text);
+     fake.capturePointer=null;fake.resolve=resolve;Confirm(true);Confirm(true);LayoutPump(30);
+     if(launches!=1||busy||bad||sent())throw new Exception("search retry "+status.Text);
      foreach(var cause in new[]{"pause","stop","pin","draft","replace","expired","label","takeover","lookupStop","lookupUndo","badHandler","undoBefore","pausedUndo"}){
        reset();submit(simple);
        if(cause=="pausedUndo")Pause();
@@ -3299,7 +4183,7 @@ partial class Dive {
        if(cause=="undo"){RecordInputChange();RecordInputChange();}
        if(cause=="draft")input.Text="新指令";
        read.SetResult(ReviewPage("绝不发送"));LayoutPump(24);
-       if(busy||launches!=1||sent()||transcript.ToString().Contains("绝不发送"))throw new Exception("late inspection "+cause);
+       if(((cause=="stamp"||cause=="title")?(!busy||!paused||refreshReview==null):busy)||launches!=1||sent()||transcript.ToString().Contains("绝不发送"))throw new Exception("late inspection "+cause);
      }
      if(bad||bar.IsVisible)throw new Exception("unexpected search transport");
    }finally{Stop(false);browserHost=previous;appHost=prevApp;Console.SetOut(output);transcript.Dispose();}
@@ -5015,6 +5899,27 @@ partial class Dive {
    Action<int> reply=number=>Receive(json.Serialize(new{seq=number,action="answer",message="测试答复"}));
    try{
      Console.SetOut(log);
+     foreach(bool desktop in new[]{false,true}){
+       start(false,0);CancelModelDeadline();
+       task=desktop?"帮我概括重点":"今天什么天气";BeginRoute(task);
+       SendObservation(++seq,new Observation()).GetAwaiter().GetResult();
+       string wire=log.ToString();log.GetStringBuilder().Clear();
+       if(!wire.Contains("\"queryOnly\":true")||wire.Contains("旧控件")||wire.Contains("模拟窗口")||
+          liveObservation!=null||modelRead==null)throw new Exception("task-only scope "+wire);
+       sample=()=>Task.FromResult(ReviewPage("更新后控件"));
+       if(desktop){
+         Receive(json.Serialize(new{seq,action="desktopPlan"}));LayoutPump(40);
+         if(scans!=1||liveObservation==null||!log.ToString().Contains("更新后控件")||
+            log.ToString().Contains("\"queryOnly\":true"))throw new Exception("fresh desktop plan "+status.Text);
+       }else{
+         var navigation=(System.Windows.Controls.CheckBox)bar.FindName("auto");
+         var wasAuto=navigation.IsChecked;navigation.IsChecked=false;
+         Receive(json.Serialize(new{seq,action="answer",lookupSpan=task,lookupQuery="天气"}));LayoutPump(40);
+         navigation.IsChecked=wasAuto;
+         if(scans!=0||refreshReview!=null||pending==null||pending.search==null)throw new Exception("query preview "+status.Text);
+       }
+     }
+     output.WriteLine("PASS task-only query ignores unrelated updates, desktop route resamples and watches");
      foreach(int mode in new[]{0,1,2}){
        var watcher=start(false,mode);
        watcher.Tick(time(719));
@@ -5024,6 +5929,109 @@ partial class Dive {
        reply(seq);
        if(busy||liveObservation!=null||modelDeadline!=null||status.Text!="测试答复")throw new Exception("stable reply rejected");
      }
+     var pixelChoice=(System.Windows.Controls.CheckBox)bar.FindName("watchPixels");
+     if(pixelChoice.IsChecked==true)throw new Exception("unexpected visual probe opt-in");
+     var controlOnly=host.inspect;
+     using(var bitmap=new System.Drawing.Bitmap(192,108)){
+       using(var g=System.Drawing.Graphics.FromImage(bitmap))g.Clear(System.Drawing.Color.White);
+       var digest=VisualDigest(bitmap);
+       if(digest.Length!=32||!digest.SequenceEqual(VisualDigest(bitmap)))throw new Exception("visual signature");
+       using(var g=System.Drawing.Graphics.FromImage(bitmap))g.FillRectangle(System.Drawing.Brushes.Black,10,10,64,32);
+       var changedDigest=VisualDigest(bitmap);
+       if(changedDigest.SequenceEqual(digest))throw new Exception("missed visual change");
+       pixelChoice.IsChecked=true;
+       foreach(int mode in new[]{1,2})foreach(string scenario in new[]{"same","different","disabled","missing","unexpectedImage"}){
+         var watcher=start(false,mode);view.localDigest=digest;
+         int probes=0;
+         host.inspect=(h,p,m)=>{
+           if(m!=LocalVisualProbe||h!=source.handle||p!=source.process)throw new Exception("visual probe scope");
+           probes++;
+           var page=ReviewPage("旧控件","收藏夹");
+           page.localDigest=scenario=="same"?digest:scenario=="missing"?null:changedDigest;
+           if(scenario=="unexpectedImage"){page.localDigest=digest;page.image="must-not-leave";}
+           return Task.FromResult(page);
+         };
+         if(scenario=="disabled")pixelChoice.IsChecked=false;
+         watcher.Tick(time(720));
+         if(probes!=(scenario=="disabled"?0:1)||log.ToString().Contains("must-not-leave")||
+            log.ToString().Contains("\"controls\"")||log.ToString().Contains("Digest")||
+            (scenario=="same"?(!busy||paused):scenario=="disabled"?busy:!paused||refreshReview==null))
+           throw new Exception("visual probe "+mode+" "+scenario+" "+status.Text);
+         pixelChoice.IsChecked=true;
+       }
+       var fresh=start(false,2);view.localDigest=digest;int verifiedProbes=0;
+       host.inspect=(h,p,m)=>{verifiedProbes++;var v=ReviewPage("旧控件","收藏夹");v.localDigest=digest;return Task.FromResult(v);};
+       if(!fresh.AcceptReply(true,time(1),true).GetAwaiter().GetResult()||verifiedProbes!=1)throw new Exception("visual proof needs new local observation");
+       host.inspect=controlOnly;
+       var plain=start(false,0);plain.Tick(time(720));
+       if(WatchPixels()||scans!=1||paused)throw new Exception("control-only scope changed");
+       pixelChoice.IsChecked=false;
+     }
+     output.WriteLine("PASS synthetic local visual signatures, two modes, revoked scope, no pixels on controls-only or probe upload");
+     foreach(var outcome in new[]{"ok","changed","tick","stop","replaced","scope","input","model","double","title"}){
+       start(false,0);
+       var previousModel=opt.model;
+       var snapshot=modelView;
+       CancelModelDeadline();modelView=null;
+       var proposal=pending=new Reply{action="click",fromModel=true,observed=snapshot,seq=++seq};
+       LiveObservation.WatchNavigation(proposal,now);
+       var guardian=liveObservation;
+       if(guardian==null)throw new Exception("missing preview monitor");
+       var delayed=new TaskCompletionSource<View>();
+       sample=()=>delayed.Task;
+       if(outcome=="tick"){
+         guardian.Tick(time(720));delayed.SetResult(ReviewPage("改变"));LayoutPump(45);guardian.Tick(time(765));
+         if(!paused||refreshReview==null||pending!=null||scans!=1)throw new Exception("changed preview accepted "+paused+" "+(refreshReview!=null)+" "+(pending!=null)+" "+scans+" "+status.Text);
+         continue;
+       }
+       var accepted=guardian.ConfirmNavigation(proposal,time(260));
+       if(scans!=1||accepted.IsCompleted)throw new Exception("missing final preview probe");
+       if(outcome=="double"&&guardian.ConfirmNavigation(proposal,time(261)).Result)throw new Exception("confirmed twice");
+       if(outcome=="stop")Stop(false);
+       if(outcome=="replaced")start(false,0);
+       if(outcome=="scope")shared.Clear();
+       if(outcome=="input")RecordInputChange();
+       if(outcome=="model")opt.model="test/other";
+       if(outcome=="title")front.name="别的页面";
+       delayed.SetResult(outcome=="changed"?ReviewPage("变化"):ReviewPage("旧控件","收藏夹"));
+       LayoutPump(40);opt.model=previousModel;
+       if(!accepted.IsCompleted||accepted.Result!=(outcome=="ok"||outcome=="double")||
+          outcome=="changed"&&(!paused||refreshReview==null||pending!=null)||
+          outcome=="replaced"&&(!busy||liveObservation==guardian)||outcome=="stop"&&busy||
+          log.ToString().Contains("\"controls\""))throw new Exception("preview monitor "+outcome+" "+status.Text);
+     }
+     output.WriteLine("PASS ten navigation preview races, no external action or extra model request");
+     foreach(string outcome in new[]{"recent","fresh","changed","stop","successor"}){
+       var watcher=start(false,0);
+       sample=()=>{
+         if(outcome=="stop")Stop(false);
+         if(outcome=="successor")start(false,0);
+         return Task.FromResult(outcome=="changed"?ReviewPage("不同页面"):ReviewPage("旧控件","收藏夹"));
+       };
+       bool accepted=watcher.AcceptReply(true,time(outcome=="recent"?249:250)).GetAwaiter().GetResult();
+       if(accepted!=(outcome=="recent"||outcome=="fresh")||outcome=="recent"&&scans!=0||
+          outcome=="fresh"&&scans!=1||outcome=="changed"&&(!paused||refreshReview==null)||
+          outcome=="stop"&&busy||outcome=="successor"&&(!busy||liveObservation==watcher))
+         throw new Exception("decision probe "+outcome);
+     }
+     var originalDelay=host.delay;
+     try{
+       host.delay=ms=>Task.FromResult(0);
+       start(false,0);
+       task="点击保存";BeginRoute(task);answerOnly=false;
+       view=ReviewPage("尚未加载");SendObservation(++seq,new Observation()).GetAwaiter().GetResult();
+       if(requestedWindows.lookupPreview){
+         sample=()=>Task.FromResult(ReviewPage("尚未加载"));
+         Receive(json.Serialize(new{seq,action="desktopPlan"}));LayoutPump(40);
+         if(scans!=1||liveObservation==null||pending!=null)throw new Exception("desktop routing before wait");
+         scans=0;
+       }
+       log.GetStringBuilder().Clear();sample=()=>Task.FromResult(ReviewPage("保存"));
+       Receive(json.Serialize(new{seq,action="wait"}));LayoutPump(40);
+       if(!busy||pending!=null||steps.Count!=0||scans!=1||!log.ToString().Contains("\"cause\":\"wait\"")||
+          !log.ToString().Contains("保存")||modelDeadline==null)throw new Exception("wait rerouted an action "+status.Text);
+     }finally{host.delay=originalDelay;}
+     output.WriteLine("PASS decision freshness, clock wrap, replacement, stop and wait without local action replay");
      foreach(string cause in new[]{"handle","title","process","pin","mode","fixedTitle","generation"}){
        var watcher=start(cause=="fixedTitle",0);int token=seq;
        if(cause=="handle")front.handle=new IntPtr(777);
@@ -5103,7 +6111,7 @@ partial class Dive {
        sample=()=>Task.FromResult(ReviewPage("用户核对后的页面"));Confirm(true);LayoutPump(25);
        var payload=log.ToString();reply(token);
        if(!busy||paused||refreshReview!=null||liveObservation==null||scans!=2||!payload.Contains("用户核对后的页面")||
-          payload.Contains("上次内容")||payload.Contains("旧控件")||payload.Contains("新控件")||status.Text=="测试答复")
+          !payload.Contains("\"cause\":\"refresh\"")||payload.Contains("上次内容")||payload.Contains("旧控件")||payload.Contains("新控件")||status.Text=="测试答复")
          throw new Exception("incorrect refresh "+cause+" "+status.Text);
      }
      foreach(string cause in new[]{"stop","newer","changed","same","long","model","undo","list","instructions"}){
@@ -5759,7 +6767,15 @@ partial class Dive {
      }
      output.WriteLine("PASS 11 delayed handoff cases including current and retired provider failures");
      start();resume();front.name="改名文档";reply("answer");
-     if(busy||status.Text=="总结结果"||bar.IsVisible||modelDeadline!=null)throw new Exception("stale model response");
+     if(!busy||!paused||refreshReview==null||view!=null||status.Text=="总结结果"||bar.IsVisible||modelDeadline!=null)
+       throw new Exception("stale model response "+status.Text);
+     int renamedScans=scans,renamedStarts=starts;
+     Confirm(true);LayoutPump(40);
+     if(!paused||scans!=renamedScans||starts!=renamedStarts)throw new Exception("renamed document disclosed");
+     front=CopyWindow(page);Confirm(true);LayoutPump(60);
+     if(paused||scans!=renamedScans+1||starts!=renamedStarts||!answerOnly)throw new Exception("original not recovered");
+     Stop(false);
+     output.WriteLine("PASS retired reply discarded, rename blocked, fresh original read without relaunch");
      var notes=new AppEntry{name="记事本",identity="fixture.notes",item=new byte[]{2,1,0,0}};
      fake.find=q=>Task.FromResult(new[]{notes,app});
      string originalQuestion="列出三个要点";
@@ -10780,7 +11796,7 @@ partial class Dive {
    var oldTarget=target;int oldPid=pid;bool scope=pinned;
    var saved=shared.ToArray();int oldMode=Combo("vision").SelectedIndex;
    try{
-     foreach(string cause in new[]{"valid","fixed","background","mode","model","front","title","process","scope",
+     foreach(string cause in new[]{"intentMove","intentSwap","intentWire","intentUndo","intentModel","intentScope","intentSpeech","intentTask","valid","fixed","background","mode","model","front","title","process","scope",
        "list","editUndo","otherInput","speech","request","provider","backgroundLost","expired","noUI","instructions",
        "readValid","readModel","readSpeech","readUndo","readList","readInstructions","readSuccessor","readProvider",
        "lateModel","lateList","lateCommand","replySplit","replySplitCR","replySplitUtf8","replySplitFresh",
@@ -10828,6 +11844,40 @@ partial class Dive {
            }
            channel.Send("first");
            if(!sink.entered.Wait(2000))throw new Exception("missing outbound barrier");
+           if(cause.StartsWith("intent",StringComparison.Ordinal)){
+             pinned=true;busy=false;answerOnly=false;steps.Clear();
+             input.Text="帮我整理这份报表的顺序";Submit();
+             if(!busy||modelDeadline==null||requestedWindows==null||!requestedWindows.planning)
+               throw new Exception("missing intent "+cause+" "+status.Text);
+             stamp++;
+             if(cause=="intentWire"){
+               var permit=HostPage.Plan(new PageRead());
+               channel.Send("private-control",seq,permit);
+             }
+             if(cause=="intentUndo"){input.Text="改";input.Clear();RecordInputChange();}
+             if(cause=="intentModel")opt.model="test/second";
+             if(cause=="intentScope")shared.Clear();
+             if(cause=="intentSpeech")engine.HeardInput();
+             if(cause=="intentTask")task="不同目标";
+             sink.resume.Set();
+             var clock=System.Diagnostics.Stopwatch.StartNew();
+             while(sink.Writes<2&&clock.ElapsedMilliseconds<2500)LayoutPump(10);
+             bool ok=cause=="intentMove"||cause=="intentSwap";
+             string wire=sink.ToString();
+             Assert(sink.Writes==2&&wire.Contains("\"queryOnly\":true")==ok&&busy==ok&&
+               !wire.Contains("模拟来源")&&!wire.Contains("private-control")&&
+               (ok?wire.Contains("\"controls\":[]"):wire.Contains("cancel")&&status.Text.Contains("未发送指令")),
+               "textbox through queue "+cause+" "+status.Text);
+             if(cause=="intentSwap"){
+               actual.process++;int reads=0;
+               appHost.inspect=(h,p,m)=>{reads++;return Task.FromResult(ReviewPage("private-control"));};
+               if(!channel.Post(json.Serialize(new{seq,action="desktopPlan"})))throw new Exception("missing desktop reply");
+               for(int i=0;i<100&&busy;i++)LayoutPump(10);
+               Assert(!busy&&reads==0&&!sink.ToString().Contains("private-control")&&status.Text.Contains("未发送页面"),
+                 "process replaced before desktop plan, no inspection "+status.Text);
+             }
+             continue;
+           }
            view=ReviewPage("private-control");
            SendObservation(++seq,background==null?new Observation():null).GetAwaiter().GetResult();
            if(!busy||modelDeadline==null)throw new Exception("no queued observation "+cause);

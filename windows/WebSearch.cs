@@ -9,7 +9,7 @@ partial class Dive {
  internal sealed class WebSearch {
    const string address=@"(?:请[你您]?|麻烦[你您]?)?(?:帮我|给我|为我)?(?:先)?";
    const string inBrowser=address+@"(?:(?:用|使用|在)(?:系统)?(?:默认的?)?浏览器(?:里|中)?|上网|在网上)";
-   const string verb=@"(?:搜索|搜一下|搜一搜|搜)";
+   const string verb=@"(?:搜索(?:一下(?!子))?|搜一下|搜一搜|搜)";
    const string provider=@"(?:用|使用|在)?(?<provider>必应|百度|Bing)(?:上)?";
    const string launch=browserPhrase+@"[，,。]?(?:然后|接着|之后|再帮我|并且|再)?";
    const string prefix=@"\A(?:(?:"+launch+"|"+inBrowser+@")(?:帮我|给我)?(?:"+provider+")?|"+address+provider+")"+verb;
@@ -110,20 +110,142 @@ partial class Dive {
    }
    internal readonly string query,question,providerName,url,transfer;
    internal readonly bool corrected;
+   internal bool continueTask,requiresOriginal;
+   // Keep history local to this objective. Never send page excerpts or a
+   // discarded user correction to the next public query planner.
+   string[] previousRows,observedRows;
+   internal bool RepeatedEvidence(string[] rows){
+     observedRows=rows;
+     return previousRows!=null&&rows.Length>0&&previousRows.SequenceEqual(rows);
+   }
+   string[] attempted=new string[0];
+   internal string[] methods=new string[0],gaps=new string[0];
+   internal bool refined {get{return attempted.Length!=0;}}
+   internal bool isolatedRewrite;
+   internal string evidenceField,verifiedBrowser;
+   internal string observedUrl,publicExcerpt;
+   internal EnvironmentFact environment;
+   internal bool EquivalentDiscovery(WebSearch prior){
+     if(prior==null||prior.refined||prior.environment!=null&&prior.environment.value!=null||
+        !EnvironmentTools.PublicField(prior.evidenceField)||
+        !refined||methods.Length!=1||methods[0]!="alternative"||gaps[0]!="missing"||
+        objective!=prior.objective||originalTerm!=prior.originalTerm||
+        !PublicLookup(prior,true)||!PublicLookup(this,true))return false;
+     return new[]{prior.query,query}.All(t=>t.Length>=2&&t.Length<=48&&
+       Regex.IsMatch(t,@"\A[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,4}\z"));
+   }
+   internal bool SamePublicTopic(WebSearch prior){
+     if(!refined||prior==null||prior.objective!=objective||prior.originalTerm!=originalTerm||
+        !PublicLookup(prior,true)||!PublicLookup(this,true))return false;
+     // The isolated planner only receives the user goal, never the page.
+     // Retain a full user-supplied topic word and reject new identifiers.
+     var words=query.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+     var original=prior.query.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+     if(!words.Any(w=>w.Length>=2&&Regex.IsMatch(w,@"\p{L}")&&original.Contains(w)&&objective.Contains(w)))return false;
+     // The trusted clock may lead a phrase in scripts without spaces.
+     // Do not accept an embedded clock, another number or an identifier.
+     var today=DateTime.Today;
+     var clockTerms=new[]{today.ToString("yyyy年M月d日",System.Globalization.CultureInfo.InvariantCulture),
+       today.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture)};
+     foreach(var word in words){
+       if(prior.calendarDate!=null){if(word==prior.calendarDate)continue;}
+       else if(clockTerms.Any(t=>word==t||word.StartsWith(t,StringComparison.Ordinal)&&
+          Regex.IsMatch(word.Substring(t.Length),@"\A[\p{Lo}\p{M}]+\z")))continue;
+       foreach(Match number in Regex.Matches(word,@"\p{Nd}+"))if(!objective.Contains(number.Value))return false;
+     }
+     return true;
+   }
+   internal bool CanRefine {get{return lookup&&!continueTask&&attempted.Length<3;}}
+   static string QueryKey(string text){
+     return Regex.Replace(text.Normalize(System.Text.NormalizationForm.FormKC),@"[\s\p{P}]","").ToUpperInvariant();
+   }
+   internal bool After(WebSearch prior,string method,string gap=null){
+     if(prior==null||!prior.CanRefine||!lookup||objective!=prior.objective||originalTerm!=prior.originalTerm||
+        refined||continueTask||String.IsNullOrWhiteSpace(query))return false;
+     method=method??"alternative";
+     if(!new[]{"primary","time","scope","independent","alternative"}.Contains(method)||
+        prior.methods.Contains(method))return false;
+     var key=QueryKey(query);
+     if(key.Length==0||prior.attempted.Contains(key)||QueryKey(prior.query)==key)return false;
+     previousRows=prior.observedRows;requiresOriginal=prior.requiresOriginal;
+     evidenceField=prior.evidenceField;environment=prior.environment;calendarDate=prior.calendarDate;
+     attempted=prior.attempted.Concat(new[]{QueryKey(prior.query)}).ToArray();
+     methods=prior.methods.Concat(new[]{method}).ToArray();
+     gaps=prior.gaps.Concat(new[]{new[]{"missing","stale","conflict","mismatch"}.Contains(gap)?gap:"missing"}).ToArray();
+     return true;
+   }
+   internal string Approach(){
+     switch(methods.LastOrDefault()){
+       case "primary":return "查找原始记录";
+       case "time":return "核实指定时间";
+       case "scope":return "缩小查找范围";
+       case "independent":return "寻找独立来源";
+       default:return "换一种表述";
+     }
+   }
+   internal bool useAddress {get{return providerName=="浏览器默认搜索引擎";}}
+   // Keep the information need separate from the literal external query.
+   // Only query enters the browser URL. The read-only goal is shown before
+   // consent, then survives handoff, waiting and a manual page refresh.
+   internal string calendarDate;
+   internal readonly string objective,originalTerm;
+   internal bool lookup {get{return objective!=null;}}
+   internal static WebSearch Lookup(string term,string goal,out string command,bool revised=false,string proposed=null,bool continuing=false){
+     command="用浏览器搜索"+term;
+     if(String.IsNullOrWhiteSpace(goal)||goal.Length>256||!goal.Contains(term)||
+        goal.IndexOfAny(windowQuotes)>=0||Regex.IsMatch(goal,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]"))return null;
+     // Only the outbound words are a command. A task may also describe
+     // evidence and output requirements. Never parse those as new steps.
+     bool separate=proposed!=null&&!continuing&&!revised&&term==goal;
+     if(!separate){
+       var parsed=Parse(command);
+       if(parsed==null||parsed.query!=term||parsed.question.Length!=0||parsed.transfer!=null||parsed.corrected)return null;
+     }else if(Revising(goal)||SpokenControl(goal)!=""||EndpointInterrupt(goal)||IsResume(goal)||
+       Regex.IsMatch(goal,@"://|再帮我|别搜|别查|禁止|取消|暂停|改为|换成|转账|支付|发布|下单|执行|下载|安装|运行|拖放"))return null;
+     // The read permission covers only the public topic. The task is
+     // carried separately, and resuming it requires a second approval.
+     string question="总结搜索结果，回答「"+(continuing?term:goal)+"」";
+     // A reference to reading a public source does not grant an app
+     // launch. Only the read-only question may pass through this channel.
+     if(separate)question=Regex.Replace(question,@"打开(?=(?:原文|原始来源|来源页面|来源链接|原始链接)(?:[，。、,；; ！!？?」]|核实|核对|查证|查看|阅读))","查阅");
+     if(!DraftQuery.ReadOnly(question))return null;
+     string keyword=proposed??term;
+     if(proposed!=null){
+       if(revised||keyword.Length>96||keyword.Trim()!=keyword||
+          !Regex.IsMatch(keyword,@"\A[\p{L}\p{M}\p{Nd}][\p{L}\p{M}\p{Nd} +\-]*\z")||
+          Regex.IsMatch(keyword,@"\d{7,}")||SensitiveField(keyword))return null;
+       var check=Parse("用浏览器搜索"+keyword);
+       if(check==null||check.query!=keyword||check.question.Length!=0||check.transfer!=null||check.corrected)return null;
+     }
+     command="用浏览器搜索"+keyword;
+     return new WebSearch(keyword,question,false,revised,null,goal,term){continueTask=continuing};
+   }
    internal WebSearch Change(string term,out string command){
+     if(lookup){
+       int at=objective.IndexOf(originalTerm,StringComparison.Ordinal);
+       if(at<0||at!=objective.LastIndexOf(originalTerm,StringComparison.Ordinal)){command=null;return null;}
+       var correctedGoal=objective.Substring(0,at)+term+objective.Substring(at+originalTerm.Length);
+       var changed=Lookup(term,correctedGoal,out command,true,null,continueTask);
+       if(changed!=null){
+         if(attempted.Contains(QueryKey(changed.query)))return null;
+         changed.requiresOriginal=requiresOriginal;changed.attempted=attempted;changed.methods=methods;
+       }
+       return changed;
+     }
      string follow=transfer??question;
-     command="用"+providerName+"搜索"+term+(follow.Length==0?"":"然后"+follow);
+     command=(useAddress?"用浏览器搜索":"用"+providerName+"搜索")+term+(follow.Length==0?"":"然后"+follow);
      // Round-trip the whole request. A replacement must leave the provider,
      // read-only follow-up and destination exactly as previously reviewed.
      var check=Parse(command);
      if(check==null||check.corrected||check.query!=term||check.providerName!=providerName||
         check.question!=question||check.transfer!=transfer)return null;
-     return new WebSearch(term,question,providerName=="百度",true,transfer);
+     return new WebSearch(term,question,providerName=="百度",true,transfer,viaAddress:useAddress);
    }
-   WebSearch(string term,string follow,bool baidu,bool revised,string output){
+   WebSearch(string term,string follow,bool baidu,bool revised,string output,string suggested=null,string sourceTerm=null,bool viaAddress=false){
+     objective=suggested;originalTerm=sourceTerm;
      corrected=revised;transfer=output;
-     query=term;question=follow;providerName=baidu?"百度":"必应";
-     url=(baidu?"https://www.baidu.com/s?wd=":"https://www.bing.com/search?q=")+Uri.EscapeDataString(term);
+     query=term;question=follow;providerName=suggested!=null||viaAddress?"浏览器默认搜索引擎":baidu?"百度":"必应";
+     url=useAddress?null:(baidu?"https://www.baidu.com/s?wd=":"https://www.bing.com/search?q=")+Uri.EscapeDataString(term);
    }
    internal static WebSearch Parse(string text){
      if(String.IsNullOrEmpty(text)||text.Length>600||text.IndexOf('搜')<0||
@@ -175,10 +297,78 @@ partial class Dive {
         Regex.IsMatch(OutsideSpeechQuotes(rest).Replace(" ",""),joinStep)||
         Regex.IsMatch(OutsideSpeechQuotes(rest),@"不对|说错了|算了|别搜|不要搜|改成|改为|换成|然后|接着|之后|再帮我|并且")||
         SpokenControl(rest)!=""||EndpointInterrupt(rest)||IsResume(rest))return null;
-     try{return new WebSearch(rest,follow,match.Groups["provider"].Value=="百度",revised,output);}
+     try{return new WebSearch(rest,follow,match.Groups["provider"].Value=="百度",revised,output,viaAddress:!match.Groups["provider"].Success);}
      catch(UriFormatException){return null;}
      catch(ArgumentException){return null;}
    }
+ }
+ // Bind the topic to the request. A separate task-only query needs manual review.
+ // No provider, URL, page text, downstream action or consent comes from it.
+ static bool CanSuggestLookup(){
+   return leg==0&&route.Length<=1&&steps.Count==0&&!pinned&&background==null&&!afterTransfer&&
+     browserPage==null&&launchPage==null&&launchQuestion==null&&draft==null&&batch==null&&
+     requestedAnswer==null&&pending==null&&input.Text.Length==0&&!String.IsNullOrWhiteSpace(task)&&
+     task.Length<=256&&task.IndexOfAny(windowQuotes)<0&&!HasLocalFiles(task)&&!SensitiveField(task)&&
+     !WebSearch.Intent(task)&&!WebSearch.Veto(task)&&!DraftQuery.HasDestination(task)&&
+     !Regex.IsMatch(Normal(task),@"不要|不用|别搜|别查|禁止|取消|停止|暂停|改成|换成|仅限|当前页|本页|页面里|当前窗口|截图|屏幕|选中|剪贴板|回车|提交|发送|支付|删除|密码|验证码|://");
+ }
+ // A recent public search scope is not a claim about the user's position.
+ // Only a direct reply to a location question may seed it, never page text.
+ sealed class RecentArea {
+   readonly ReadSettings settings=new ReadSettings();
+   readonly int created=Environment.TickCount;
+   internal readonly string value;
+   internal RecentArea(string reply){value=reply;}
+   internal bool Live(int now){
+     return unchecked((uint)(now-created))<900000&&settings.Current();
+   }
+   internal static bool Eligible(string reply){
+     return !String.IsNullOrWhiteSpace(reply)&&reply.Length<=20&&reply.Trim()==reply&&
+       Regex.IsMatch(reply,@"\A[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+){0,2}\z")&&!PrivateText(reply);
+   }
+ }
+ static RecentArea recentArea;
+ static bool OfferLookup(string term,string proposed=null,bool continueTask=false,string evidenceField=null,string areaReply=null,bool allowEnvironment=false,string datePhrase=null,int? dayOffset=null,bool requiresOriginal=false){
+   if(!CanSuggestLookup()||String.IsNullOrWhiteSpace(term)||term.Length>(term==task&&proposed!=null?256:128)||
+      term!=term.Trim()||!task.Contains(term))return false;
+   string command;
+   if(Regex.IsMatch(Normal(task),@"然后|之后|接着|并且")&&
+      (!continueTask||term==task||String.IsNullOrEmpty(proposed)))return false;
+   // Do not let the planner append the device clock to a user-bounded
+   // query. Strip only redundant, standalone, locally verifiable tokens.
+   if(proposed!=null&&!continueTask){
+     var today=DateTime.Today;
+     var clock=new[]{today.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture),
+       today.ToString("yyyy年M月d日",System.Globalization.CultureInfo.InvariantCulture)};
+     var grounded=String.Join(" ",proposed.Split(' ').Where(w=>!clock.Contains(w)||task.Contains(w)));
+     if(grounded!=proposed&&grounded.Trim().Length>0){
+       proposed=grounded;HandoffTrace.Mark("query-clock-omitted");
+     }
+   }
+   var plan=WebSearch.Lookup(term,task,out command,false,proposed,continueTask);
+   if(plan==null){HandoffTrace.Mark("lookup-invalid-contract");return false;}
+
+   if(recentArea!=null&&!recentArea.Live(Environment.TickCount))recentArea=null;
+   if(!continueTask&&areaReply!=null){
+     recentArea=RecentArea.Eligible(areaReply)&&plan.query.Contains(areaReply)&&task.Contains(areaReply)&&PublicLookup(plan)
+       ?new RecentArea(areaReply):null;
+   }else if(!continueTask&&evidenceField=="location"&&recentArea!=null&&PublicLookup(plan)&&
+            !task.Contains(recentArea.value)&&!plan.query.Contains(recentArea.value)){
+     string scopedCommand;
+     var scoped=WebSearch.Lookup(term,task+" "+recentArea.value,out scopedCommand,false,plan.query+" "+recentArea.value);
+     if(scoped!=null&&PublicLookup(scoped)){
+       plan=scoped;command=scopedCommand;evidenceField=null;
+       plan.environment=new EnvironmentFact("location",recentArea.value,"recent");
+       if(agentTask!=null)agentTask.BindDetail("location",recentArea.value);
+       HandoffTrace.Mark("context-recent-area");
+     }
+   }
+   requestGeneration++;task=command;BeginRoute(command);answerOnly=false;
+   if(!continueTask&&EnvironmentTools.PublicField(evidenceField)){
+     plan.evidenceField=evidenceField;HandoffTrace.Mark("observe-before-clarify");
+   }
+   plan.requiresOriginal=requiresOriginal;
+   StartLookup(seq,plan,allowEnvironment,datePhrase,dayOffset);return true;
  }
  // A post-search correction can change only the read-only question.
  // Do not rebuild a destination from text or look up a replacement.
@@ -195,16 +385,36 @@ partial class Dive {
  // opening the new URL. Never confirm either as the source of a draft.
  // A title match only permits review. It never proves page identity.
  enum SearchPageState { Normal, Waiting, ReviewAgain, Reject }
+ // Keep original titles for SameWindow. Only recognize formatting in
+ // the final browser brand, never in the query, engine or profile.
+ static string SearchTitleForReview(string title){
+   if(String.IsNullOrEmpty(title))return title;
+   int split=title.LastIndexOf(" - ",StringComparison.Ordinal);
+   if(split<0)return title;
+   var brand=title.Substring(split+3).Replace("\u200B","");
+   if(!Regex.IsMatch(brand,@"\A(?:Google Chrome|Microsoft Edge|Mozilla Firefox|Brave|Opera|Vivaldi)\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))return title;
+   return title.Substring(0,split);
+ }
  static SearchPageState SearchPageTitle(Shared prior,Shared window,string term,string provider=null){
-   const string browser=@"(?: - (?:Google Chrome|Microsoft Edge|Mozilla Firefox|Brave|Opera|Vivaldi))?\z";
-   const string loading=@"\A(?:新标签页|新建标签页|空白页|正在加载|加载中|New Tab|Loading|about:blank)(?:…|\.\.\.)?"+browser;
-   const string results=@"(?:(?<baidu>_百度搜索)| - (?<engine>(?:必应搜索|搜索|Search)(?: - (?:Microsoft )?Bing)?|(?:Microsoft )?Bing))"+browser;
+   // Match the page caption after removing the browser brand.
+   const string loading=@"\A(?:新标签页|新建标签页|空白页|正在加载|加载中|New Tab|Loading|about:blank)(?:…|\.\.\.)?\z";
+   const string results=@"(?:(?<baidu>_百度搜索)| - (?<engine>(?:必应搜索|搜索|Search)(?: - (?:Microsoft )?Bing)?|(?:Microsoft )?Bing))\z";
    const RegexOptions flags=RegexOptions.CultureInvariant|RegexOptions.IgnoreCase;
    if(window==null||String.IsNullOrWhiteSpace(window.name)||String.IsNullOrWhiteSpace(term)||
       window.handle==IntPtr.Zero||window.process<=0||
       prior!=null&&(prior.handle!=window.handle||prior.process!=window.process))
      return SearchPageState.Reject;
-   var suffix=Regex.Match(window.name,results,flags);
+   var title=SearchTitleForReview(window.name);
+   if(Regex.IsMatch(title,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]"))return SearchPageState.Reject;
+   var suffix=Regex.Match(title,results,flags);
+   if(!suffix.Success&&title!=window.name){
+     int split=title.LastIndexOf(" - ",StringComparison.Ordinal);
+     if(split>0&&Regex.IsMatch(title.Substring(split+3),@"\A[\p{L}\p{N} _.-]{1,48}\z")){
+       var page=title.Substring(0,split);
+       suffix=Regex.Match(page,results,flags);
+       if(suffix.Success||Regex.IsMatch(page,loading,flags))title=page;
+     }
+   }
    // A stale tab can contain the exact same term on another engine.
    // Generic “Search” captions alone do not identify a provider.
    if(provider=="必应"&&suffix.Groups["baidu"].Success||
@@ -214,9 +424,9 @@ partial class Dive {
    if(prior!=null&&!SameWindow(prior,window)){
      // Retire the placeholder only for the requested result on the same
      // window. Any change to an actual reviewed page remains terminal.
-     return exact&&Regex.IsMatch(prior.name??"",loading,flags)?SearchPageState.ReviewAgain:SearchPageState.Reject;
+     return exact&&SearchPageTitle(null,prior,term,provider)==SearchPageState.Waiting?SearchPageState.ReviewAgain:SearchPageState.Reject;
    }
-   if(Regex.IsMatch(window.name,loading,flags))return SearchPageState.Waiting;
+   if(Regex.IsMatch(title,loading,flags))return SearchPageState.Waiting;
    if(suffix.Success&&!exact)return SearchPageState.Reject;
    return SearchPageState.Normal;
  }
@@ -317,12 +527,15 @@ partial class Dive {
    int? suspended;
    string pauseMessage;
    internal readonly WebSearch search;
+   internal readonly bool includePublicRead;
+   internal readonly string receipt;
+   internal bool redeemed;
    internal readonly DraftDelivery delivery;
    internal readonly string prompt;
    internal DateTime until=DateTime.UtcNow.AddSeconds(60);
    internal readonly int shown=Environment.TickCount;
-   internal SearchApproval(WebSearch plan,SearchApproval previous=null){
-     search=plan;
+   internal SearchApproval(WebSearch plan,SearchApproval previous=null,bool retry=false,string blocked=null){
+     search=plan;includePublicRead=PublicLookup(plan,true);
      settings=previous==null?new ReadSettings():previous.settings;
      if(previous!=null){
        until=previous.until;shown=previous.shown;delivery=previous.delivery;origin=previous.origin;
@@ -330,9 +543,10 @@ partial class Dive {
        origin=listener==null?null:listener.LatestWindow;
        if(plan.transfer!=null)delivery=new DraftDelivery(plan.transfer);
      }
-     prompt=(plan.corrected?"已更新搜索词，请核对。\n":"")+"默认浏览器将把以下搜索词发给"+plan.providerName+"，可能留下浏览记录。请勿发送隐私信息。"+
-       (plan.question.Length>0?"\n搜索后另行确认查看页面 · "+plan.question:"")+
+     prompt=(blocked==null?"":blocked+"\n未提交搜索。处理后可在原期限内重新确认。\n")+(plan.refined?"证据不足，拟"+plan.Approach()+"（第 "+plan.methods.Length+" 次换词）。请重新确认。\n":"")+(retry?"检测到新输入，尚未发送。请再次确认。\n":plan.corrected?"已更新搜索词，请核对。\n":"")+(plan.useAddress?"将用默认浏览器搜索，搜索词将发送给":"默认浏览器将把以下搜索词发给")+plan.providerName+"，可能留下浏览记录。请勿发送隐私信息。"+
+       (plan.continueTask?"\n查看后继续原任务，操作逐次确认 · "+plan.objective:includePublicRead?"\n仅向当前模型分享匹配结果的公开正文，必要时核对最多三个公开来源 · "+plan.question:plan.question.Length>0?"\n搜索后另行确认查看页面 · "+plan.question:"")+
        (delivery==null?"":"\n"+delivery.Description)+"\n搜索词「"+plan.query+"」";
+     receipt=Guid.NewGuid().ToString("N")+" "+prompt;
    }
    internal bool Expired(int now){return !SelectionPlan.ReviewLive(shown,now,until,DateTime.UtcNow);}
    internal bool Live(bool explicitEdit=false,bool replacing=false){
@@ -362,11 +576,105 @@ partial class Dive {
      return pending!=null&&pending.seq==seq&&pending.search==this&&LabelMatches();
    }
  }
- static void PreviewSearch(int token,WebSearch query,SearchApproval previous=null){
+ // The automatically granted scope is one new, matched result document.
+ // Never authorize a model-supplied URL, arbitrary new keywords or an action.
+ static WebSearch publicRead;
+ static bool PrivateText(string value){
+   return SensitiveField(value)||Regex.IsMatch(value??"", @"@|(?:\d[ -]?){7,}|身份证|手机号|邮箱|住址|银行卡|病历|账户|账号|订单号|快递单|我的位置|当前位置|通讯录|登录凭据|验证码|bearer\s|[A-Za-z0-9_-]{32,}",RegexOptions.IgnoreCase);
+ }
+ static bool PublicLookup(WebSearch plan,bool approvedTerms=false){
+   if(plan==null||!plan.lookup||!plan.useAddress||plan.continueTask||plan.transfer!=null||
+      plan.corrected||!Check("auto")||pinned||Combo("vision").SelectedIndex!=0||
+      PrivateText(plan.objective)||PrivateText(plan.calendarDate==null?plan.query:String.Join(" ",plan.query.Split(' ').Where(w=>w!=plan.calendarDate)))||HasLocalFiles(plan.objective)||
+      !Regex.IsMatch(plan.query,@"\A[\p{L}\p{M}\p{Nd} +\-]{1,96}\z"))return false;
+   if(approvedTerms||plan.isolatedRewrite&&plan.refined)return true;
+   // A clarification may append the subject after the question. Permit
+   // reordering of user-supplied words, never new terms from the page.
+   var words=plan.query.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+   if(words.Length==0)return false;
+   string remaining=plan.objective,calendar=plan.calendarDate;
+   foreach(var word in words.OrderByDescending(w=>w.Length)){
+     if(word==calendar){calendar=null;continue;}
+     int index=remaining.IndexOf(word,StringComparison.OrdinalIgnoreCase);
+     if(index>=0){remaining=remaining.Remove(index,word.Length).Insert(index,"\0");continue;}
+     // The model's method label is not evidence of query provenance.
+     // A single phrase may omit particles from the spoken question.
+     int at=0;
+     foreach(char c in word){
+       at=remaining.IndexOf(c,at);
+       if(at<0)return false;
+       remaining=remaining.Remove(at,1).Insert(at,"\0");at++;
+     }
+   }
+   return true;
+ }
+ static WebSearch WithEnvironment(WebSearch plan,EnvironmentFact fact,out string command){
+   command=null;
+   if(fact==null||fact.source!="device"||fact.field!="location"||plan.evidenceField!=fact.field||
+      plan.refined||!PublicLookup(plan)||!RecentArea.Eligible(fact.value)||
+      plan.objective.Contains(fact.value)||plan.query.Contains(fact.value))return null;
+   var scoped=WebSearch.Lookup(plan.originalTerm,plan.objective+" "+fact.value,out command,false,plan.query+" "+fact.value);
+   if(scoped==null||!PublicLookup(scoped))return null;
+   scoped.requiresOriginal=plan.requiresOriginal;scoped.environment=fact;
+   return scoped;
+ }
+ static WebSearch WithCalendar(WebSearch plan,string phrase,int? offset,DateTime today,out string command){
+   command=null;
+   if(!offset.HasValue||offset.Value < -3660||offset.Value>3660||String.IsNullOrWhiteSpace(phrase)||
+      phrase.Length>32||!Regex.IsMatch(phrase,@"\p{L}")||!PublicLookup(plan)||plan.refined||plan.calendarDate!=null||
+      !plan.originalTerm.Contains(phrase)||!plan.query.Contains(phrase)||
+      plan.query.IndexOf(phrase,StringComparison.Ordinal)!=plan.query.LastIndexOf(phrase,StringComparison.Ordinal)||
+      !Regex.IsMatch(plan.query.Replace(phrase,""),@"\p{L}"))return null;
+   var date=today.Date.AddDays(offset.Value).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+   var query=Regex.Replace(plan.query.Replace(phrase," "+date+" ").Trim()," +"," ");
+   var next=WebSearch.Lookup(plan.originalTerm,plan.objective,out command,false,query);
+   if(next==null)return null;
+   next.requiresOriginal=plan.requiresOriginal;next.calendarDate=date;next.environment=plan.environment;
+   next.evidenceField=plan.evidenceField=="date"?null:plan.evidenceField;
+   return PublicLookup(next)?next:null;
+ }
+ static async void StartLookup(int token,WebSearch plan,bool allowEnvironment=false,string datePhrase=null,int? dayOffset=null){
+   if(!PublicLookup(plan)){PreviewSearch(token,plan);return;}
+   try{
+     if(allowEnvironment&&EnvironmentTools.Available(plan.evidenceField)&&plan.environment==null&&!plan.refined&&agentTask!=null&&
+        !agentTask.Details(plan.objective).ContainsKey(plan.evidenceField)){
+       var scope=new PageRead();
+       var owner=agentTask;
+       Func<bool> current=()=>token==seq&&owner==agentTask&&!HostStopPending&&scope.Valid()&&
+         scope.command==task&&PublicLookup(plan)&&pending==null&&CanCommit(token);
+       if(!current()){if(token==seq&&busy&&!paused)End("任务或授权已改变，未提交查询。");return;}
+       ExecutionTrail.Record("核对可用环境");
+       var fact=await EnvironmentTools.Resolve(plan.evidenceField,current);
+       if(!current()){
+         if(token==seq&&busy&&!paused)End("任务或授权已改变，未提交查询。");
+         return;
+       }
+       HandoffTrace.Mark("context-"+(fact==null?"skipped":fact.source));
+       string nextCommand;
+       var enriched=WithEnvironment(plan,fact,out nextCommand);
+       if(enriched!=null){
+         plan=enriched;task=nextCommand;BeginRoute(task);
+         owner.BindDetail(fact.field,fact.value);
+       }else if(fact!=null&&fact.value==null)plan.environment=fact;
+     }
+     if(dayOffset.HasValue){
+       string datedCommand;
+       var dated=WithCalendar(plan,datePhrase,dayOffset,DateTime.Today,out datedCommand);
+       if(dated!=null){plan=dated;task=datedCommand;BeginRoute(task);HandoffTrace.Mark("context-calendar");}
+       else HandoffTrace.Mark("calendar-unbound");
+     }
+     var grant=new SearchApproval(plan);
+     ExecutionTrail.Record("查询公开资料");HandoffTrace.Mark("public-lookup");
+     await OpenDefaultBrowser(token,false,grant);
+   }catch(Exception){if(token==seq)End("无法核对查询范围，未继续");}
+ }
+ static void PreviewSearch(int token,WebSearch query,SearchApproval previous=null,bool retry=false,string blocked=null){
    SearchApproval approval;
-   try{approval=new SearchApproval(query,previous);}
+   try{approval=new SearchApproval(query,previous,retry,blocked);}
    catch(Exception){End("请先打开唯一的草稿目标窗口，并核对窗口名。未发送搜索词");return;}
+   HandoffTrace.Mark(retry?"query-preview-input":blocked!=null?"query-preview-blocked":"query-preview-scope");
    reviewingSearch=approval;
+   ExecutionTrail.Record(query.refined?"等待确认换词":"等待确认搜索");
    pending=new Reply{seq=token,action="browser",localBrowser=true,search=approval};
    status.Text=approval.prompt;
    Btn("approve").Content="确认搜索";Panel("controls",true);
@@ -388,28 +696,10 @@ partial class Dive {
  // Both application questions and search summaries bypass action routing.
  static async Task ReadLaunchPage(int token,Observation prior){
    try{
-     if(launchPage==null||launchQuestion!=task||appHost==null||steps.Count!=0||draft!=null||
-        input.Text.Length!=0||!DraftQuery.ReadOnly(task)){
-       End("查看请求已改变，未继续");return;
-     }
-     if(!LaunchPageCurrent())return;
-     var snapshot=prior??new Observation();
-     if(!SameWindow(launchPage,snapshot.Source())){End("页面已改变，请核对后重新指定");return;}
      var read=new PageRead(browserHost.inputStamp());
-     answerOnly=true;pausedView=snapshot;status.Text="正在查看已确认的页面…";
+     answerOnly=true;
      appHost.arm(0);
-     var work=appHost.inspect(target,pid,launchMode);
-     if(!await ProviderReady(work,9000)){
-       if(seq==token)End("应用没有响应，请稍后再试");
-       return;
-     }
-     var page=await work;
-     if(seq!=token||!busy||paused)return;
-     if(!read.Valid()||!snapshot.Current()||launchQuestion!=task){
-       End("页面或输入已改变，未发送页面");return;
-     }
-     pausedView=null;view=page;
-     await SendObservation(token,snapshot,read);
+     await Reobserve(token,prior??new Observation(),read,ObservationCause.handoff);
    }catch(Exception){if(token==seq)End("无法读取内容，请核对当前页面");}
  }
 }

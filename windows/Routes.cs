@@ -98,6 +98,7 @@ partial class Dive {
  // A numeric reply belongs to the window list sent with that request.
  // Freeze its entries before serialization and bind approval to one slot.
  sealed class SwitchTargets {
+   internal bool planning,lookupPreview,canLaunch;
    public readonly Shared[] windows=shared.Select(CopyWindow).ToArray();
    readonly int ticket=seq,request=requestGeneration,sourcePid=pid,step=leg;
    readonly IntPtr source=target;
@@ -123,7 +124,7 @@ partial class Dive {
  static Shared ApprovedWindow(Reply answer){
    if(answer.validSwitch==null||!answer.validSwitch())
      throw new InvalidOperationException("切换目标已变化，请重新指定");
-   return CopyWindow(shared[answer.window]);
+   return answer.proposal!=null?answer.proposal.Destination():CopyWindow(shared[answer.window]);
  }
  static bool ExplicitWindowSwitch(string command,Shared destination){
    if(String.IsNullOrWhiteSpace(command)||String.IsNullOrWhiteSpace(destination.name))return false;
